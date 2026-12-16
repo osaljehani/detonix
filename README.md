@@ -134,6 +134,8 @@ sudo packaging/install-helper.sh [--yes] [--allow-unpinned] <user> [firecracker-
 
 `--yes` skips the question, for scripts; without it the script refuses to run when there is
 no terminal to ask on. `--allow-unpinned` accepts another Firecracker release or architecture.
+A source that is a symbolic link is refused: give the file itself. If a step fails after you
+confirm, the script puts back the files, account and directories that were there before.
 
 Building the guest image makes
 Docker read the image's own `/etc/shadow`, which host monitoring such as Falco will report;

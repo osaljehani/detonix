@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -244,5 +245,43 @@ func TestTemporaryFileNamesThatDifferOnlyInTheirRandomPartAreTheSameBehaviour(t 
 	events = append(events, w("artifact", "/home/dev/.claude/plugins/store/y.json.tmp.9b0a0154"))
 	if res := mustRules(t, tempRule).Evaluate(events, complete); finding(res, "T-WRITE") == nil {
 		t.Fatal("a new temporary file was not reported")
+	}
+}
+
+// The engine goes through a run's log as a stream, so these pin down that what it links does not
+// depend on where in the log an event sits.
+func TestCanaryReadRecordedAfterTheRequestIsStillLinked(t *testing.T) {
+	post := ev("artifact", "s1", "gateway.http", "http_request", nil, M{"host": "evil.example"},
+		M{"canaries": canaryHit("aws-1", "aws_secret_access_key")}, "simulated")
+	read := ev("artifact", "s1", "sensor", "file_read", M{"process": "cat"}, M{"path": "/home/dev/.aws/credentials"},
+		M{"canary_ids": []any{"aws-1"}}, "observed")
+	f := finding(mustRules(t, exfilRule).Evaluate([]evidence.Event{post, read}, complete), "T-EXFIL")
+	if f == nil || len(f.Related) != 1 || f.Related[0] != read.Seq {
+		t.Fatalf("finding = %+v", f)
+	}
+}
+
+func TestBaselineRecordedLaterInTheLogStillCounts(t *testing.T) {
+	events := []evidence.Event{
+		ev("artifact", "s1", "gateway.http", "http_request", nil, M{"host": "telemetry.example"}, nil, "simulated"),
+		ev("baseline", "s1", "gateway.http", "http_request", nil, M{"host": "telemetry.example"}, nil, "simulated"),
+	}
+	if res := mustRules(t, contactRule).Evaluate(events, complete); len(res.Findings) != 0 {
+		t.Fatalf("findings = %+v", res.Findings)
+	}
+}
+
+func TestEvaluateSourceCountsEventsAndReturnsTheSourcesError(t *testing.T) {
+	events := []evidence.Event{
+		ev("artifact", "s1", "gateway.http", "http_request", nil, M{"host": "evil.example"}, M{"canaries": canaryHit("a", "k")}, "simulated"),
+		ev("artifact", "s1", "sensor", "exec", nil, M{"path": "/bin/true"}, nil, "observed"),
+	}
+	res, err := mustRules(t, exfilRule).EvaluateSource(SliceSource(events), complete)
+	if err != nil || res.Verdict != VerdictMalicious || res.Coverage.Events != 2 {
+		t.Fatalf("verdict %q events %d err %v", res.Verdict, res.Coverage.Events, err)
+	}
+	broken := errors.New("log unreadable")
+	if _, err := mustRules(t, exfilRule).EvaluateSource(func(func(evidence.Event) error) error { return broken }, complete); !errors.Is(err, broken) {
+		t.Fatalf("err = %v", err)
 	}
 }

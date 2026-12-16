@@ -29,7 +29,7 @@ type Report struct {
 	Result   detect.Result
 	Static   static.Result
 	Usage    infer.Usage
-	Events   []evidence.Event // the run's event log; findings refer to it by sequence number
+	Evidence map[int64]evidence.Event // the events findings refer to, by sequence number (more is fine)
 }
 
 // EvidenceRow is one event, flattened for display.
@@ -133,14 +133,10 @@ type finding struct {
 }
 
 func (r Report) findings() []finding {
-	bySeq := make(map[int64]evidence.Event, len(r.Events))
-	for _, e := range r.Events {
-		bySeq[e.Seq] = e
-	}
 	rows := func(seqs []int64) []EvidenceRow {
 		out := []EvidenceRow{}
 		for _, s := range seqs {
-			if e, ok := bySeq[s]; ok {
+			if e, ok := r.Evidence[s]; ok {
 				out = append(out, row(e))
 			}
 		}

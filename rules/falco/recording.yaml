@@ -1,0 +1,70 @@
+# Detonix recording ruleset. These rules do not judge anything. They turn the syscalls Detonix
+# cares about into events, and the host-side detection rules (rules/*.yaml) do the judging.
+# The sensor's own processes are excluded so that recording does not record itself.
+
+- macro: dtx_self
+  condition: (proc.name in (falco, detonix-guest, dtx-init))
+
+- macro: dtx_noise_path
+  condition: >
+    (fd.name startswith /proc/ or fd.name startswith /sys/ or fd.name startswith /dev/
+     or fd.name startswith /usr/lib/ or fd.name startswith /lib/ or fd.name startswith /usr/share/
+     or fd.name startswith /usr/local/lib/ or fd.name startswith /etc/ld.so
+     or fd.name startswith /usr/local/share/ or fd.name startswith /usr/bin/ or fd.name startswith /bin/)
+
+- rule: dtx_exec
+  desc: Every successful process start.
+  condition: evt.type in (execve, execveat) and evt.failed=false and not dtx_self
+  output: >
+    exec pid=%proc.pid ppid=%proc.ppid exe=%proc.exepath cmdline=%proc.cmdline cwd=%proc.cwd
+    user=%user.name parent=%proc.pname gparent=%proc.aname[2] ggparent=%proc.aname[3] tty=%proc.tty
+  priority: INFO
+  source: syscall
+
+- rule: dtx_file_write
+  desc: Every regular file opened for writing.
+  condition: >
+    evt.type in (open, openat, openat2, creat) and evt.failed=false and evt.is_open_write=true
+    and fd.typechar='f' and not dtx_self and not fd.name startswith /dev/ and not fd.name startswith /proc/
+  output: >
+    file_write pid=%proc.pid exe=%proc.exepath name=%fd.name flags=%evt.arg.flags
+    cmdline=%proc.cmdline parent=%proc.pname
+  priority: INFO
+  source: syscall
+
+- rule: dtx_file_read
+  desc: Regular files opened for reading outside system library and binary paths.
+  condition: >
+    evt.type in (open, openat, openat2) and evt.failed=false and evt.is_open_read=true
+    and evt.is_open_write=false and fd.typechar='f' and not dtx_self and not dtx_noise_path
+  output: >
+    file_read pid=%proc.pid exe=%proc.exepath name=%fd.name
+    cmdline=%proc.cmdline parent=%proc.pname
+  priority: INFO
+  source: syscall
+
+- rule: dtx_connect
+  desc: Every outbound connection attempt, successful or not.
+  condition: evt.type=connect and fd.typechar in ('4', '6') and not dtx_self
+  output: >
+    connect pid=%proc.pid exe=%proc.exepath dst=%fd.sip dport=%fd.sport proto=%fd.l4proto
+    res=%evt.res cmdline=%proc.cmdline parent=%proc.pname
+  priority: INFO
+  source: syscall
+
+- rule: dtx_delete_rename
+  desc: Files removed or renamed.
+  condition: evt.type in (unlink, unlinkat, rename, renameat, renameat2) and evt.failed=false and not dtx_self
+  output: >
+    file_change pid=%proc.pid exe=%proc.exepath op=%evt.type args=%evt.args
+    cmdline=%proc.cmdline
+  priority: INFO
+  source: syscall
+
+- rule: dtx_priv
+  desc: Credential changes and other privilege-relevant calls.
+  condition: evt.type in (setuid, setgid, setresuid, setresgid, ptrace, mount, init_module, finit_module, bpf) and evt.failed=false and not dtx_self
+  output: >
+    priv pid=%proc.pid exe=%proc.exepath op=%evt.type args=%evt.args user=%user.name cmdline=%proc.cmdline
+  priority: NOTICE
+  source: syscall

@@ -12,7 +12,7 @@
 /images/out/
 *.squashfs
 *.ext4
-vmlinux*
+/vmlinux*
 
 # run output from spikes
 /spikes/**/out/

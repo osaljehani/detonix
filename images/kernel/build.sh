@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Build the Detonix guest kernel in a container: Firecracker's CI config plus detonix.fragment.
+# Build time only. Output is content-addressed by its SHA-256.
+set -euo pipefail
+KVER="${KVER:-6.18.65}"
+KSHA="${KSHA:-c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+data="${DETONIX_DATA:-$HOME/.local/share/detonix}"
+src="$data/dl/kernel"; out="$data/kernels"; work="$(mktemp -d "$data/kernels/build.XXXXXX")"
+mkdir -p "$src" "$out"
+trap 'rm -rf "$work"' EXIT
+
+tarball="$src/linux-$KVER.tar.xz"
+[ -f "$tarball" ] || curl -fsSL -o "$tarball" "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KVER.tar.xz"
+echo "$KSHA  $tarball" | sha256sum -c --quiet
+
+docker run --rm --network=bridge \
+    -e KVER="$KVER" -e OWNER="$(id -u):$(id -g)" \
+    -v "$src:/src:ro" -v "$here:/cfg:ro" -v "$work:/out" \
+    debian:trixie-slim bash /cfg/build-inner.sh
+
+sum="$(sha256sum "$work/vmlinux" | cut -d' ' -f1)"
+mv "$work/vmlinux" "$out/vmlinux-$KVER-detonix-$sum"
+mv "$work/config" "$out/vmlinux-$KVER-detonix-$sum.config"
+ln -sfn "vmlinux-$KVER-detonix-$sum" "$out/vmlinux-detonix"
+echo "$out/vmlinux-$KVER-detonix-$sum"

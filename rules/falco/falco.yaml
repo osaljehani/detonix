@@ -1,0 +1,65 @@
+# Falco configuration for the Detonix guest. Falco is used here as a recorder, not as an
+# alerting engine: every rule in recording.yaml emits one JSON line per event to stdout, and
+# detonix-guest forwards those lines to the host over vsock.
+config_files: []
+watch_config_files: false
+rules_files:
+  - /dtx/falco/recording.yaml
+
+engine:
+  kind: modern_ebpf
+  modern_ebpf:
+    cpus_for_each_buffer: 2
+    buf_size_preset: 4
+    drop_failed_exit: false
+
+load_plugins: []
+plugins: []
+
+priority: debug
+rule_matching: all
+json_output: true
+json_include_output_property: false
+json_include_message_property: false
+json_include_output_fields_property: true
+json_include_tags_property: false
+buffered_outputs: false
+outputs_queue:
+  capacity: 0
+
+stdout_output:
+  enabled: true
+syslog_output:
+  enabled: false
+file_output:
+  enabled: false
+http_output:
+  enabled: false
+program_output:
+  enabled: false
+webserver:
+  enabled: false
+metrics:
+  enabled: false
+
+log_stderr: true
+log_syslog: false
+log_level: info
+libs_logger:
+  enabled: false
+
+# Loss must be visible, never silent.
+syscall_event_drops:
+  threshold: 0.01
+  actions: [log, alert]
+  rate: 1
+  max_burst: 10
+
+base_syscalls:
+  custom_set: []
+  repair: false
+  all: false
+
+falco_libs:
+  thread_table_size: 65536
+  snaplen: 256

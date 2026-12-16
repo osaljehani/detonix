@@ -344,10 +344,11 @@ func (a *analysis) mcp(name string, content []byte) {
 	}
 }
 
-// Analyse reads a normalised artifact tar (as produced by package ingest).
-func Analyse(r io.Reader) (Result, error) {
+// Analyse reads a normalised artifact tar (as produced by package ingest) within the limits
+// it was taken in under.
+func Analyse(r io.Reader, lim evidence.TarLimits) (Result, error) {
 	a := &analysis{urls: map[string]bool{}}
-	err := evidence.ReadTar(r, evidence.DefaultTarLimits, func(e evidence.TarEntry, content io.Reader) error {
+	err := evidence.ReadTar(r, lim, func(e evidence.TarEntry, content io.Reader) error {
 		switch e.Type {
 		case evidence.TypeSymlink, evidence.TypeHardlink:
 			a.res.Stats.Links++

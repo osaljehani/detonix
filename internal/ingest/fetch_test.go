@@ -20,12 +20,11 @@ import (
 	"github.com/osaljehani/detonix/internal/evidence"
 )
 
-// withLimits runs the rest of a test with the given intake limits, restoring them after.
-func withLimits(t *testing.T, lim evidence.TarLimits, fetch int64) {
-	t.Helper()
-	oldLim, oldFetch := Limits, MaxFetchBytes
-	Limits, MaxFetchBytes = lim, fetch
-	t.Cleanup(func() { Limits, MaxFetchBytes = oldLim, oldFetch })
+// fetchLimit is the default intake limits with the wire budget set to n bytes.
+func fetchLimit(n int64) Limits {
+	lim := DefaultLimits()
+	lim.MaxFetchBytes = n
+	return lim
 }
 
 // httpsServer serves h over TLS and makes git fetches in this package trust it.
@@ -82,11 +81,11 @@ func TestRepositoryIsFetchedOverHTTPS(t *testing.T) {
 		content[k] = []byte(v)
 	}
 	url := gitServer(t, content)
-	art, err := FromGit(url, &bytes.Buffer{})
+	art, err := FromGit(url, &bytes.Buffer{}, DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromDir, _ := FromDir(writeTree(t, files), &bytes.Buffer{})
+	fromDir, _ := FromDir(writeTree(t, files), &bytes.Buffer{}, DefaultLimits())
 	if art.Kind != KindGit || len(art.Commit) != 40 || art.Digest != fromDir.Digest {
 		t.Fatalf("kind=%s commit=%q digest match=%v", art.Kind, art.Commit, art.Digest == fromDir.Digest)
 	}
@@ -96,8 +95,7 @@ func TestFetchStopsAtTheWireLimit(t *testing.T) {
 	noise := make([]byte, 1<<20) // incompressible, so the pack is at least this big
 	rand.Read(noise)
 	url := gitServer(t, map[string][]byte{"SKILL.md": []byte("x"), "blob.bin": noise})
-	withLimits(t, Limits, 256<<10)
-	_, err := FromGit(url, &bytes.Buffer{})
+	_, err := FromGit(url, &bytes.Buffer{}, fetchLimit(256<<10))
 	if !errors.Is(err, evidence.ErrLimit) {
 		t.Fatalf("err = %v, want a limit error", err)
 	}
@@ -118,9 +116,8 @@ func TestEndlessReferenceAdvertisementIsCutOff(t *testing.T) {
 			}
 		}
 	}))
-	withLimits(t, Limits, 1<<20)
 	done := make(chan error, 1)
-	go func() { _, err := FromGit(srv.URL+"/repo.git", &bytes.Buffer{}); done <- err }()
+	go func() { _, err := FromGit(srv.URL+"/repo.git", &bytes.Buffer{}, fetchLimit(1<<20)); done <- err }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, evidence.ErrLimit) {
@@ -191,7 +188,7 @@ func varint(n int64) []byte {
 }
 
 func TestPackChecksRefuseWhatWouldInflateTooFar(t *testing.T) {
-	withLimits(t, evidence.TarLimits{MaxEntries: 100, MaxTotalBytes: 4 << 10, MaxFileBytes: 1 << 10, MaxNameBytes: 1024}, 1<<20)
+	lim := Limits{MaxEntries: 100, MaxTotalBytes: 4 << 10, MaxFileBytes: 1 << 10, MaxFetchBytes: 1 << 20, FetchTimeout: time.Minute}
 	small := packObject{typ: 3, declared: 5, body: []byte("hello")}
 	delta := append(append(varint(5), varint(64<<20)...), 0x91, 0, 5) // copy 5 bytes from offset 0
 	cases := map[string][]byte{
@@ -211,12 +208,12 @@ func TestPackChecksRefuseWhatWouldInflateTooFar(t *testing.T) {
 	cases["too many objects"] = append([]byte("PACK\x00\x00\x00\x02"), 0x7f, 0xff, 0xff, 0xff)
 	for name, pack := range cases {
 		t.Run(name, func(t *testing.T) {
-			if err := checkPack(bytes.NewReader(pack)); !errors.Is(err, evidence.ErrLimit) {
+			if err := checkPack(bytes.NewReader(pack), lim); !errors.Is(err, evidence.ErrLimit) {
 				t.Fatalf("err = %v, want a limit error", err)
 			}
 		})
 	}
-	if err := checkPack(bytes.NewReader(rawPack(t, small))); err != nil {
+	if err := checkPack(bytes.NewReader(rawPack(t, small)), lim); err != nil {
 		t.Fatalf("a pack within limits was refused: %v", err)
 	}
 }
@@ -241,11 +238,12 @@ var measuredRepositories = []struct {
 
 func TestLimitsFitRealAgentHarnessesWithRoomToGrow(t *testing.T) {
 	const headroom = 4 / 3.0
+	lim := DefaultLimits()
 	for _, r := range measuredRepositories {
-		if float64(r.pack)*headroom > float64(MaxFetchBytes) || float64(r.files)*headroom > float64(Limits.MaxEntries) ||
-			float64(r.total)*headroom > float64(Limits.MaxTotalBytes) || float64(r.max)*headroom > float64(Limits.MaxFileBytes) {
-			t.Errorf("%s (pack %d, %d files, %d bytes, largest %d) does not fit the intake limits %+v, fetch %d",
-				r.name, r.pack, r.files, r.total, r.max, Limits, MaxFetchBytes)
+		if float64(r.pack)*headroom > float64(lim.MaxFetchBytes) || float64(r.files)*headroom > float64(lim.MaxEntries) ||
+			float64(r.total)*headroom > float64(lim.MaxTotalBytes) || float64(r.max)*headroom > float64(lim.MaxFileBytes) {
+			t.Errorf("%s (pack %d, %d files, %d bytes, largest %d) does not fit the default intake limits %+v",
+				r.name, r.pack, r.files, r.total, r.max, lim)
 		}
 	}
 }

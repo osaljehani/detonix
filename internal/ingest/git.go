@@ -18,17 +18,18 @@ import (
 
 // FromGit fetches the tip of a repository over https and takes in its tree. The source may
 // end in "#<branch-or-tag>". No working tree is created, no submodule is fetched and no
-// credential is offered. Every byte received counts against MaxFetchBytes, the pack is
-// checked against the intake limits before it is parsed, and the repository is kept in a
-// temporary directory on disk, so a large or hostile repository cannot exhaust host memory.
-func FromGit(source string, w io.Writer) (Artifact, error) {
+// credential is offered. Every byte received counts against lim.MaxFetchBytes, the fetch
+// stops at lim.FetchTimeout, the pack is checked against the limits before it is parsed, and
+// the repository is kept in a temporary directory on disk, so a large or hostile repository
+// cannot exhaust host memory.
+func FromGit(source string, w io.Writer, lim Limits) (Artifact, error) {
 	repoURL, ref, _ := strings.Cut(source, "#")
 	if _, err := checkRemote(repoURL); err != nil {
 		return Artifact{}, fmt.Errorf("ingest %s: %w", source, err)
 	}
 	useCountingTransport()
-	budget := newFetchBudget(MaxFetchBytes)
-	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), budgetKey{}, budget), FetchTimeout)
+	budget := newFetchBudget(lim.MaxFetchBytes)
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), budgetKey{}, budget), lim.FetchTimeout)
 	defer cancel()
 	tmp, err := os.MkdirTemp("", "detonix-fetch-")
 	if err != nil {
@@ -41,7 +42,7 @@ func FromGit(source string, w io.Writer) (Artifact, error) {
 		if err != nil {
 			return nil, err
 		}
-		st := newSpoolStorage(dir)
+		st := newSpoolStorage(dir, lim)
 		defer func() {
 			if err != nil {
 				st.Close()
@@ -79,11 +80,11 @@ func FromGit(source string, w io.Writer) (Artifact, error) {
 		return Artifact{}, fmt.Errorf("ingest %s: fetch: %w", source, err)
 	}
 	defer repo.Storer.(*spoolStorage).Close()
-	return fromRepo(repo, source, w)
+	return fromRepo(repo, source, w, lim)
 }
 
 // fromRepo writes the tree of HEAD as a normalised artifact.
-func fromRepo(repo *git.Repository, source string, w io.Writer) (Artifact, error) {
+func fromRepo(repo *git.Repository, source string, w io.Writer, lim Limits) (Artifact, error) {
 	head, err := repo.Head()
 	if err != nil {
 		return Artifact{}, fmt.Errorf("ingest %s: %w", source, err)
@@ -96,7 +97,7 @@ func fromRepo(repo *git.Repository, source string, w io.Writer) (Artifact, error
 	if err != nil {
 		return Artifact{}, fmt.Errorf("ingest %s: %w", source, err)
 	}
-	b := newBuilder()
+	b := newBuilder(lim)
 	walker := object.NewTreeWalker(tree, true, nil)
 	defer walker.Close()
 	for {
@@ -119,8 +120,8 @@ func fromRepo(repo *git.Repository, source string, w io.Writer) (Artifact, error
 			if err != nil {
 				return Artifact{}, fmt.Errorf("ingest %s: %s: %w", source, name, err)
 			}
-			if blob.Size > Limits.MaxFileBytes {
-				return Artifact{}, fmt.Errorf("%w: %q is larger than %d bytes", evidence.ErrLimit, name, Limits.MaxFileBytes)
+			if blob.Size > lim.MaxFileBytes {
+				return Artifact{}, fmt.Errorf("%w: %q is larger than %d bytes", evidence.ErrLimit, name, lim.MaxFileBytes)
 			}
 			// File content stays in the clone until the tar is written; link targets are short.
 			m := &member{typ: evidence.TypeFile, exec: entry.Mode == filemode.Executable, size: blob.Size, open: blob.Reader}
@@ -129,12 +130,12 @@ func fromRepo(repo *git.Repository, source string, w io.Writer) (Artifact, error
 				if err != nil {
 					return Artifact{}, err
 				}
-				data, err := readLimited(r, name)
+				link, err := readLink(r, name)
 				r.Close()
 				if err != nil {
 					return Artifact{}, err
 				}
-				m = &member{typ: evidence.TypeSymlink, link: string(data)}
+				m = &member{typ: evidence.TypeSymlink, link: link}
 			}
 			if err := b.add(name, m); err != nil {
 				return Artifact{}, err

@@ -172,5 +172,9 @@ func LoadManifest(path string) (Manifest, error) {
 	if m.SchemaVersion != ManifestSchema {
 		return Manifest{}, fmt.Errorf("manifest %s: schema version %d is not supported (want %d)", path, m.SchemaVersion, ManifestSchema)
 	}
+	if m.Policy.Intake == (policy.Intake{}) {
+		// Recorded before intake limits were part of the policy: it was taken in under the defaults.
+		m.Policy.Intake = policy.Default().Intake
+	}
 	return m, nil
 }

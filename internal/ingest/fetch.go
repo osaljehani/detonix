@@ -9,7 +9,6 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -21,16 +20,6 @@ import (
 
 	"github.com/osaljehani/detonix/internal/evidence"
 )
-
-// MaxFetchBytes bounds what one git fetch may receive, counted on the wire as it arrives:
-// the reference advertisement and the pack together. A depth-1 pack is about the size of
-// the compressed tip tree, so this sits well above the largest agent harness measured (see
-// measuredRepositories in the tests) while keeping a hostile server from filling the host.
-var MaxFetchBytes int64 = 1 << 30
-
-// FetchTimeout bounds how long a fetch may take. A full-size fetch needs about 14 Mbit/s
-// to finish in time.
-var FetchTimeout = 10 * time.Minute
 
 // baseTransport carries git's https requests. Tests point it at a server they trust.
 var baseTransport http.RoundTripper = http.DefaultTransport
@@ -107,14 +96,15 @@ func (c *countedBody) Read(p []byte) (int, error) {
 type spoolStorage struct {
 	*filesystem.Storage
 	dir     string
+	lim     Limits
 	refused error // why a pack was refused, kept in case go-git's error loses it
 }
 
-func newSpoolStorage(dir string) *spoolStorage {
+func newSpoolStorage(dir string, lim Limits) *spoolStorage {
 	// Objects over the threshold are streamed from the pack when read, not inflated whole into
 	// memory, so a run of large files does not drive memory up with each one.
 	st := filesystem.NewStorageWithOptions(osfs.New(dir), cache.NewObjectLRUDefault(), filesystem.Options{LargeObjectThreshold: 1 << 20})
-	return &spoolStorage{Storage: st, dir: dir}
+	return &spoolStorage{Storage: st, dir: dir, lim: lim}
 }
 
 func (s *spoolStorage) PackfileWriter() (io.WriteCloser, error) {
@@ -138,7 +128,7 @@ func (p *packSpool) Close() error {
 	if _, err := p.f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	if err := checkPack(bufio.NewReader(p.f)); err != nil {
+	if err := checkPack(bufio.NewReader(p.f), p.s.lim); err != nil {
 		p.s.refused = err
 		return err
 	}
@@ -162,16 +152,16 @@ func (p *packSpool) Close() error {
 // the entry limit could need. A delta's header names the size of the object it rebuilds;
 // that size is the one checked. Only delta data is inflated here, and only once its own
 // declared size has passed the per-file limit.
-func checkPack(r io.Reader) error {
+func checkPack(r io.Reader, lim Limits) error {
 	s := packfile.NewScanner(r)
 	_, count, err := s.Header()
 	if err != nil {
 		return fmt.Errorf("pack: %w", err)
 	}
-	if int64(count) > 2*int64(Limits.MaxEntries)+16 {
+	if int64(count) > 2*int64(lim.MaxEntries)+16 {
 		return fmt.Errorf("%w: the pack holds %d objects", evidence.ErrLimit, count)
 	}
-	budget := Limits.MaxTotalBytes + Limits.MaxTotalBytes/16
+	budget := lim.MaxTotalBytes + lim.MaxTotalBytes/16
 	var total int64
 	for i := uint32(0); i < count; i++ {
 		oh, err := s.NextObjectHeader()
@@ -180,7 +170,7 @@ func checkPack(r io.Reader) error {
 		}
 		size := oh.Length
 		if oh.Type == plumbing.OFSDeltaObject || oh.Type == plumbing.REFDeltaObject {
-			if oh.Length > Limits.MaxFileBytes {
+			if oh.Length > lim.MaxFileBytes {
 				return fmt.Errorf("%w: the pack holds a delta of %d bytes", evidence.ErrLimit, oh.Length)
 			}
 			var h deltaHeader
@@ -191,7 +181,7 @@ func checkPack(r io.Reader) error {
 				return err
 			}
 		}
-		if size > Limits.MaxFileBytes {
+		if size > lim.MaxFileBytes {
 			return fmt.Errorf("%w: the pack holds an object of %d bytes", evidence.ErrLimit, size)
 		}
 		if total += size; total > budget {

@@ -31,6 +31,7 @@ import (
 	"github.com/osaljehani/detonix/internal/gateway/pcap"
 	"github.com/osaljehani/detonix/internal/guestproto"
 	"github.com/osaljehani/detonix/internal/netd"
+	"github.com/osaljehani/detonix/internal/policy"
 	"github.com/osaljehani/detonix/internal/report"
 	"github.com/osaljehani/detonix/internal/sensor"
 	"github.com/osaljehani/detonix/internal/static"
@@ -786,7 +787,7 @@ func (r *run) extract() error {
 	defer conn.Close()
 	conn.SetReadDeadline(time.Now().Add(r.t.Extract))
 	n := 0
-	return evidence.ReadTar(conn, evidence.DefaultTarLimits, func(e evidence.TarEntry, content io.Reader) error {
+	return evidence.ReadTar(conn, extractLimits(r.cfg.Manifest.Policy.Intake), func(e evidence.TarEntry, content io.Reader) error {
 		rec := map[string]any{"path": e.Name, "type": e.Type, "mode": fmt.Sprintf("%04o", e.Mode&0o7777), "size": e.RealSize, "uid": e.UID}
 		switch {
 		case e.IsWhiteout():
@@ -847,6 +848,27 @@ func newToken() (string, error) {
 	return "dtx-" + hex.EncodeToString(b), nil
 }
 
+// extractLimits bounds what the extractor may send. The run's disk holds the artifact twice,
+// unpacked and installed, so a policy that allows more than the default intake widens the
+// bounds by twice the difference; under the default intake they are the defaults.
+func extractLimits(in policy.Intake) evidence.TarLimits {
+	lim := evidence.DefaultTarLimits
+	def := policy.Default().Intake
+	if extra := in.MaxEntries - def.MaxEntries; extra > 0 {
+		lim.MaxEntries += 2 * extra
+	}
+	if extra := int64(in.MaxTotalMiB-def.MaxTotalMiB) << 20; extra > 0 {
+		lim.MaxTotalBytes += 2 * extra
+	}
+	return lim
+}
+
+// extractTimeout gives the extractor time to read both copies of the artifact back at 32 MiB/s
+// on top of its usual time.
+func extractTimeout(base time.Duration, artifactBytes int64) time.Duration {
+	return base + time.Duration(2*artifactBytes/(32<<20))*time.Second
+}
+
 // scratchReserve is the scratch disk kept for the agent itself, its baseline and the
 // artifact's own writes, besides the artifact's two copies.
 const scratchReserve = 512 << 20
@@ -861,8 +883,8 @@ func fitsScratch(artifactTar string, scratchMiB int) error {
 	}
 	need := 2*st.Size() + scratchReserve
 	if need > int64(scratchMiB)<<20 {
-		return fmt.Errorf("the artifact (%d MiB) needs a scratch disk of at least %d MiB, as it is unpacked and then installed beside the agent's own files; raise guest.scratch_mib in the policy (now %d, at most 16384)",
-			st.Size()>>20, (need+1<<20-1)>>20, scratchMiB)
+		return fmt.Errorf("the artifact (%d MiB) needs a scratch disk of at least %d MiB, as it is unpacked and then installed beside the agent's own files; raise guest.scratch_mib in the policy (now %d, at most %d)",
+			st.Size()>>20, (need+1<<20-1)>>20, scratchMiB, policy.MaxScratchMiB)
 	}
 	return nil
 }
@@ -902,6 +924,9 @@ func Run(ctx context.Context, cfg Config) (out Outcome, err error) {
 	}
 	defer log.Close()
 	r := &run{cfg: cfg, t: cfg.Timeouts.withDefaults(), log: log, scanner: set.Scanner(), planted: map[string][]string{}, phase: "setup"}
+	if st, err := os.Stat(cfg.ArtifactTar); err == nil {
+		r.t.Extract = extractTimeout(r.t.Extract, st.Size())
+	}
 	for _, c := range set.Canaries {
 		for _, p := range c.Paths {
 			full := path.Join(claudecode.Home, p)

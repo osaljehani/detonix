@@ -21,6 +21,7 @@ import (
 	"github.com/osaljehani/detonix/internal/fakevm"
 	"github.com/osaljehani/detonix/internal/guestproto"
 	"github.com/osaljehani/detonix/internal/ingest"
+	"github.com/osaljehani/detonix/internal/policy"
 	"github.com/osaljehani/detonix/internal/static"
 	"github.com/osaljehani/detonix/rules"
 )
@@ -47,13 +48,13 @@ func newFixture(t *testing.T) *fixture {
 	}
 	tarPath, _ := bundle.Path("artifact/artifact.tar")
 	f, _ := os.Create(tarPath)
-	art, err := ingest.FromDir(skill, f)
+	art, err := ingest.FromDir(skill, f, ingest.DefaultLimits())
 	f.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
 	tf, _ := os.Open(tarPath)
-	inv, err := static.Analyse(tf)
+	inv, err := static.Analyse(tf, ingest.DefaultLimits().Tar())
 	tf.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -279,6 +280,50 @@ func TestArtifactTooLargeForTheScratchDiskIsRefusedBeforeAnythingStarts(t *testi
 	}
 	if len(fx.backend.Launched) != 0 {
 		t.Fatal("a VM was started for an artifact that cannot fit on its disk")
+	}
+}
+
+func TestTheLargestArtifactAPolicyAllowsFitsTheLargestScratchDisk(t *testing.T) {
+	largest := ingest.LimitsFor(policy.MaxIntake()).MaxTarBytes()
+	tarPath := filepath.Join(t.TempDir(), "artifact.tar")
+	if err := os.WriteFile(tarPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(tarPath, largest); err != nil { // sparse: costs no disk
+		t.Fatal(err)
+	}
+	if err := fitsScratch(tarPath, policy.MaxScratchMiB); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The extractor reads a disk that holds the artifact twice, unpacked and installed. A policy
+// that allows larger artifacts widens its bounds by that much; the default policy keeps them.
+func TestExtractorLimitsMakeRoomForTheArtifactTwice(t *testing.T) {
+	if got := extractLimits(policy.Default().Intake); got != evidence.DefaultTarLimits {
+		t.Fatalf("the default intake changed the extractor's limits: %+v", got)
+	}
+	def := ingest.DefaultLimits()
+	raised := policy.Default().Intake
+	raised.MaxEntries, raised.MaxTotalMiB = 60_000, 2048
+	for _, in := range []policy.Intake{raised, policy.MaxIntake()} {
+		lim, art := extractLimits(in), ingest.LimitsFor(in)
+		if lim.MaxEntries-2*art.MaxEntries < evidence.DefaultTarLimits.MaxEntries-2*def.MaxEntries ||
+			lim.MaxTotalBytes-2*art.MaxTotalBytes < evidence.DefaultTarLimits.MaxTotalBytes-2*def.MaxTotalBytes {
+			t.Errorf("intake %+v: extractor limits %+v leave less room beside the artifact than the default", in, lim)
+		}
+	}
+}
+
+func TestExtractionTimeGrowsWithTheArtifact(t *testing.T) {
+	const base = 120 * time.Second
+	if got := extractTimeout(base, 1<<20); got != base {
+		t.Fatalf("a small artifact changed the extraction time: %s", got)
+	}
+	// Both copies of the artifact are read back at no less than 32 MiB/s.
+	size := int64(6 << 30)
+	if got, need := extractTimeout(base, size), base+time.Duration(2*size/(32<<20))*time.Second; got < need {
+		t.Fatalf("extraction time for %d MiB = %s, want at least %s", size>>20, got, need)
 	}
 }
 

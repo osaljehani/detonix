@@ -2,11 +2,13 @@ package static
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/osaljehani/detonix/internal/evidence"
 	"github.com/osaljehani/detonix/internal/ingest"
 )
 
@@ -23,10 +25,10 @@ func analyse(t *testing.T, files map[string]string) Result {
 		os.WriteFile(p, []byte(content), mode)
 	}
 	var buf bytes.Buffer
-	if _, err := ingest.FromDir(dir, &buf); err != nil {
+	if _, err := ingest.FromDir(dir, &buf, ingest.DefaultLimits()); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Analyse(&buf)
+	res, err := Analyse(&buf, ingest.DefaultLimits().Tar())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,5 +169,24 @@ func TestExcerptsAreBoundedAndBinaryFilesAreSkipped(t *testing.T) {
 	}
 	if res.Stats.Binary != 1 {
 		t.Errorf("binary files counted: %d", res.Stats.Binary)
+	}
+}
+
+// The artifact is read within the limits it was taken in under, so an artifact that raised
+// limits allowed is analysed rather than refused.
+func TestAnalyseReadsWithinTheLimitsItIsGiven(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# a skill with a long body"), 0o644)
+	var buf bytes.Buffer
+	if _, err := ingest.FromDir(dir, &buf, ingest.DefaultLimits()); err != nil {
+		t.Fatal(err)
+	}
+	tight := ingest.DefaultLimits()
+	tight.MaxFileBytes = 10
+	if _, err := Analyse(bytes.NewReader(buf.Bytes()), tight.Tar()); !errors.Is(err, evidence.ErrLimit) {
+		t.Fatalf("err = %v, want a limit error", err)
+	}
+	if _, err := Analyse(bytes.NewReader(buf.Bytes()), ingest.DefaultLimits().Tar()); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -153,6 +153,24 @@ spare. A hostile server cannot get past those limits by streaming without end, o
 small pack that inflates to a large one. Every byte received is counted, and each object's declared
 size (for a delta, the size it rebuilds) is checked before `go-git` parses the pack.
 
+Those are the defaults. A policy's `intake` section can tighten them or raise them for a larger
+artifact, but never past a fixed ceiling: 200,000 entries, 6 GiB of content (and per file), 8 GiB
+on the wire and an hour. The ceiling is set so that the largest artifact it admits still fits twice
+(unpacked, then installed) on the largest scratch disk a policy can give a run, and the guest image
+takes anything up to it, so raising a limit needs no new image. Every bound stays finite, and an
+artifact taken in under raised limits says so in its intake record.
+
+```yaml
+intake:
+  max_entries: 100000         # 1–200000
+  max_total_mib: 4096         # file content, all files; 1–6144
+  max_file_mib: 512           # 1–6144, and no more than max_total_mib
+  max_fetch_mib: 4096         # git: bytes on the wire; 1–8192
+  fetch_timeout_seconds: 1800 # git; 1–3600
+guest:
+  scratch_mib: 10240          # at least twice the artifact's tar plus 512 MiB
+```
+
 ### 4.5 A kill switch that does not need the guest
 
 The supervisor owns the Firecracker process. On deadline, budget breach, Ctrl-C or any internal

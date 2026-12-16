@@ -2,8 +2,10 @@ package supervisor
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,7 +17,7 @@ import (
 
 // writeFloodLog writes a log shaped like a run that hit the event limit: a baseline, then an
 // artifact that churns files, reads a planted secret part-way and sends it out near the end.
-func writeFloodLog(t *testing.T, path string, n int) (read, post int64) {
+func writeFloodLog(t *testing.T, path string, n int) (read, post int64, head string) {
 	t.Helper()
 	l, err := evidence.CreateEventLog(path, "run-1")
 	if err != nil {
@@ -50,10 +52,11 @@ func writeFloodLog(t *testing.T, path string, n int) (read, post int64) {
 				Actor: actor, Target: map[string]any{"path": f + ".out"}, Data: map[string]any{"from": f + ".tmp", "op": "rename"}})
 		}
 	}
+	head = l.Head()
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return read, post
+	return read, post, head
 }
 
 // Assessment used to load the whole log, about 2.4 KiB of heap per event: close to 0.5 GiB for
@@ -65,7 +68,7 @@ func TestAssessmentMemoryDoesNotGrowWithTheLog(t *testing.T) {
 	}
 	const n = 60_000 // about 140 MiB of heap when held whole
 	path := filepath.Join(t.TempDir(), "events.jsonl")
-	read, post := writeFloodLog(t, path, n)
+	read, post, head := writeFloodLog(t, path, n)
 	en, err := rules.Default()
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +95,7 @@ func TestAssessmentMemoryDoesNotGrowWithTheLog(t *testing.T) {
 			}
 		}
 	}()
-	res, cited, err := assess(path, en, detect.Coverage{Complete: true, ScenariosPlanned: 1, ScenariosRun: 1, Baseline: true, SensorOK: true})
+	res, cited, err := assess(path, head, en, detect.Coverage{Complete: true, ScenariosPlanned: 1, ScenariosRun: 1, Baseline: true, SensorOK: true})
 	close(done)
 	<-sampled
 	if err != nil {
@@ -122,5 +125,31 @@ func TestAssessmentMemoryDoesNotGrowWithTheLog(t *testing.T) {
 				t.Fatalf("finding %s cites event %d, which was not handed to the report", f.RuleID, s)
 			}
 		}
+	}
+}
+
+// The chain only proves that each record follows the one before it. Records cut from the end
+// leave a chain that verifies, so assessment also checks that the log ends at the record the
+// writer last wrote.
+func TestAssessmentRefusesALogWithRecordsCutFromTheEnd(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := evidence.CreateEventLog(path, "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		l.Append(evidence.Event{Phase: detect.PhaseArtifact, Source: "sensor", Type: "exec", Target: map[string]any{"path": "/bin/true"}})
+	}
+	head := l.Head()
+	l.Close()
+	en, _ := rules.Default()
+	if _, _, err := assess(path, head, en, detect.Coverage{}); err != nil {
+		t.Fatalf("intact log: %v", err)
+	}
+	b, _ := os.ReadFile(path)
+	lines := strings.SplitAfter(string(b), "\n")
+	os.WriteFile(path, []byte(lines[0]+lines[1]), 0o644)
+	if _, _, err := assess(path, head, en, detect.Coverage{}); err == nil || !strings.Contains(err.Error(), "end") {
+		t.Fatalf("truncated log accepted: err = %v", err)
 	}
 }

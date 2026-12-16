@@ -1053,7 +1053,7 @@ func Run(ctx context.Context, cfg Config) (out Outcome, err error) {
 	if err := log.Close(); err != nil {
 		return out, err
 	}
-	res, cited, err := assess(evPath, cfg.Rules, cov)
+	res, cited, err := assess(evPath, log.Head(), cfg.Rules, cov)
 	if err != nil {
 		return out, fmt.Errorf("event log: %w", err)
 	}

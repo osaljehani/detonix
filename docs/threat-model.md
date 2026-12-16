@@ -55,7 +55,7 @@ Everything that crosses the line is data, parsed by memory-safe code with explic
 | T9 | Cost exhaustion | Per-run request, token and spend budgets reserved before sending. Hard deadline. Spend cap on the dedicated key. | Unit tests |
 | T10 | Sample survives the run | Kill switch owned by the supervisor: revoke token, SIGKILL Firecracker, delete namespace. `gc` at the start of every command. | Containment suite |
 | T11 | Sample tampers with guest telemetry | Host-side evidence is independent: gateway logs, pcap, inference log, disk diff. Gaps are reported, never assumed empty. | End-to-end |
-| T12 | Sample tampers with stored evidence | Evidence is written only by the host process. Hash-chained event log and `integrity.sha256`. | Integrity test |
+| T12 | Sample tampers with stored evidence | Evidence is written only by the host process. Hash-chained event log, checked at assessment to end at the record the writer last wrote, and `integrity.sha256`. | Integrity test, assessment test |
 | T13 | Report attacks the analyst's browser | Static HTML, everything escaped, CSP with no script sources, no network loads. | Unit tests |
 | T14 | Privilege escalation through the helper | `detonix-netd` accepts four requests, validates names against `dtx-<id>`, and takes no paths or commands from the caller. | Unit tests, review |
 | T15 | Isolation silently weakened | No fallback backend exists. Missing KVM, Firecracker, jailer or helper aborts the run. | Containment suite |

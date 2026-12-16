@@ -181,6 +181,10 @@ type Attempt struct {
 
 // Flows collects attempts made by the guest.
 type Flows struct {
+	// OnNew, when set, is called the first time a destination is seen. It runs on the
+	// capture goroutine and must not call back into Flows.
+	OnNew func(Attempt)
+
 	gatewayMAC string
 	mu         sync.Mutex
 	m          map[flowKey]*Attempt
@@ -221,8 +225,12 @@ func (f *Flows) Add(ts time.Time, p Packet) {
 		if len(f.m) >= maxFlows {
 			return
 		}
-		a = &Attempt{Proto: p.Proto, Dst: p.Dst, DstPort: p.DstPort, First: ts}
+		a = &Attempt{Proto: p.Proto, Dst: p.Dst, DstPort: p.DstPort, First: ts, Last: ts, Packets: 1, Bytes: p.Length}
 		f.m[k] = a
+		if f.OnNew != nil {
+			f.OnNew(*a)
+		}
+		return
 	}
 	a.Packets++
 	a.Bytes += p.Length

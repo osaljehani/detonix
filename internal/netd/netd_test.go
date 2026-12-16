@@ -170,7 +170,12 @@ func TestBadRequestsNeverReachTheBackend(t *testing.T) {
 		"run id with path":   func() error { _, err := c.Create("../../etc"); return err },
 		"run id with spaces": func() error { _, err := c.Create("x; reboot"); return err },
 		"relative kernel":    func() error { s := goodSpec(); s.Kernel = "vmlinux"; _, err := c.Launch(runID, s); return err },
-		"kernel with ..":     func() error { s := goodSpec(); s.Kernel = "/data/../etc/shadow"; _, err := c.Launch(runID, s); return err },
+		"kernel with ..": func() error {
+			s := goodSpec()
+			s.Kernel = "/data/../etc/shadow"
+			_, err := c.Launch(runID, s)
+			return err
+		},
 		"boot args injection": func() error {
 			s := goodSpec()
 			s.BootArgs = "quiet\nextra"

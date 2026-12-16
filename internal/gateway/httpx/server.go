@@ -67,6 +67,7 @@ type Server struct {
 	http  *http.Server
 	queue chan net.Conn
 	done  chan struct{}
+	lnMu  sync.Mutex
 	ln    net.Listener
 }
 
@@ -149,7 +150,9 @@ func (s *Server) emit(e Event) {
 // Serve accepts connections until the listener is closed.
 func (s *Server) Serve(l net.Listener) error {
 	s.init()
+	s.lnMu.Lock()
 	s.ln = l
+	s.lnMu.Unlock()
 	go s.http.Serve(&queueListener{ch: s.queue, done: s.done, addr: l.Addr()})
 	for {
 		c, err := l.Accept()
@@ -176,9 +179,11 @@ func (s *Server) Close() error {
 	default:
 		close(s.done)
 	}
+	s.lnMu.Lock()
 	if s.ln != nil {
 		s.ln.Close()
 	}
+	s.lnMu.Unlock()
 	return s.http.Close()
 }
 

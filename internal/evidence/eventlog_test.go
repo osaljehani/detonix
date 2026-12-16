@@ -79,3 +79,33 @@ func TestEventLogHeadIsHashOfLastRecord(t *testing.T) {
 	}
 	l.Close()
 }
+
+// Callers attach their own types to events. A record must verify after it has been written
+// and read back, whatever Go type its data had in memory.
+func TestTypedEventDataVerifiesAfterReadingBack(t *testing.T) {
+	type hit struct {
+		Kind     string `json:"kind"`
+		CanaryID string `json:"canary_id"`
+		Count    int    `json:"count"`
+	}
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, err := CreateEventLog(path, "20261216-032712-k3f9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Append(Event{Source: "gateway.http", Type: "http_request",
+		Target: map[string]any{"zeta": 1, "alpha": int64(2)},
+		Data:   map[string]any{"canaries": []hit{{Kind: "npm_token", CanaryID: "c1", Count: 2}}, "usage": &hit{Kind: "x"}, "n": int64(7)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	events, err := ReadEventLog(path)
+	if err != nil {
+		t.Fatalf("a record written by this package does not verify: %v", err)
+	}
+	if got := events[0].Data["canaries"].([]any)[0].(map[string]any)["canary_id"]; got != "c1" {
+		t.Fatalf("data = %+v", events[0].Data)
+	}
+}

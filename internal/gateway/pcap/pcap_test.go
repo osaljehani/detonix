@@ -194,3 +194,17 @@ func TestCaptureReadsFramesFromASocketUntilItIsClosed(t *testing.T) {
 		t.Fatalf("packets=%d attempts=%+v", w.Packets(), flows.Attempts())
 	}
 }
+
+func TestFlowsReportEachNewAttemptOnceAsItHappens(t *testing.T) {
+	f := NewFlows(net.HardwareAddr(gwMAC).String())
+	var seen []Attempt
+	f.OnNew = func(a Attempt) { seen = append(seen, a) }
+	syn := eth(gwMAC, guestMAC, 0x0800, ipv4(6, "10.77.0.2", "172.16.0.10", tcp(40000, 3001, 0x02)))
+	for i := 0; i < 3; i++ {
+		p, _ := Decode(syn)
+		f.Add(time.Unix(100, 0), p)
+	}
+	if len(seen) != 1 || seen[0].Dst != "172.16.0.10" || seen[0].DstPort != 3001 || seen[0].Proto != "tcp" {
+		t.Fatalf("seen = %+v", seen)
+	}
+}

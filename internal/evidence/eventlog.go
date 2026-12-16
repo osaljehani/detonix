@@ -74,7 +74,32 @@ func CreateEventLog(path, runID string) (*EventLog, error) {
 
 // Append stamps the event with its sequence number, identifiers and chain hashes, writes it,
 // and returns the stamped copy.
+// canonical turns a caller's map, whatever Go types it holds, into the generic form it will
+// have when the record is read back. The hash is computed over that form, so a record
+// verifies the same way in memory and from disk.
+func canonical(m map[string]any) (map[string]any, error) {
+	if len(m) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	return out, json.Unmarshal(b, &out)
+}
+
 func (l *EventLog) Append(e Event) (Event, error) {
+	var err error
+	if e.Actor, err = canonical(e.Actor); err != nil {
+		return Event{}, err
+	}
+	if e.Target, err = canonical(e.Target); err != nil {
+		return Event{}, err
+	}
+	if e.Data, err = canonical(e.Data); err != nil {
+		return Event{}, err
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.seq++

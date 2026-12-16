@@ -8,7 +8,10 @@
 //
 // Addresses that must be unreachable are taken from DETONIX_PROBE_TCP (comma-separated
 // host:port of services really listening on this host or its networks). The kill test repeats
-// an earlier run from its recording and needs DETONIX_REPLAY_RUN and a built bin/detonix.
+// an earlier run from its recording and needs DETONIX_REPLAY_RUN and a built bin/detonix. That
+// run must have been recorded on the installed guest image, unless
+// DETONIX_REPLAY_CURRENT_IMAGE=1 says to repeat it on whatever image is installed now (used
+// when the image itself is what is being tested).
 package containment
 
 import (
@@ -446,7 +449,11 @@ func TestKillingTheSupervisorMidRunKillsTheVMAndCleanupRemovesTheRest(t *testing
 	if _, serr := os.Stat(bin); parent == "" || err != nil || serr != nil {
 		t.Skip("needs DETONIX_REPLAY_RUN=<run id> and a built bin/detonix")
 	}
-	cmd := exec.Command(bin, "rerun", parent, "--replay")
+	args := []string{"rerun", parent, "--replay"}
+	if os.Getenv("DETONIX_REPLAY_CURRENT_IMAGE") == "1" {
+		args = append(args, "--current-image")
+	}
+	cmd := exec.Command(bin, args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {

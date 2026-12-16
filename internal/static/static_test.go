@@ -190,3 +190,24 @@ func TestAnalyseReadsWithinTheLimitsItIsGiven(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSourcePreviewsAreBoundedText(t *testing.T) {
+	res := analyse(t, map[string]string{
+		"SKILL.md": skillMD, "hooks.json": "{}", "binary.sh": "a\x00b", "file.dat": "irrelevant",
+		"long.sh": strings.Repeat("x", (64<<10)-1) + "€more",
+		"many.py": strings.Repeat("a\n", 13000),
+	})
+	previews := map[string]Preview{}
+	lines := 0
+	for _, p := range res.Previews {
+		previews[p.Path] = p
+		lines += len(p.Lines)
+	}
+	if len(previews) != 4 || previews["SKILL.md"].Lines[0] != "---" || previews["hooks.json"].Lines[0] != "{}" {
+		t.Fatal("wrong set of source files")
+	}
+	if lines != 12000 || !previews["many.py"].Truncated || !previews["long.sh"].Truncated ||
+		len(previews["long.sh"].Lines[0]) != (64<<10)-1 {
+		t.Fatal("line, byte or UTF-8 limit broken")
+	}
+}

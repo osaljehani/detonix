@@ -44,6 +44,9 @@ func TestSeveralSkillsInARepositoryAreEachInstalled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if p.SourceRoots[p.ArtifactDest] != "." || p.SourceRoots[SkillsDir+"/a"] != "skills/a" || p.SourceRoots[SkillsDir+"/b"] != "skills/b" {
+		t.Fatalf("installed source paths = %v", p.SourceRoots)
+	}
 	got := argvs(p)
 	if !slices.Contains(got, "cp -r /home/dev/Downloads/repo/skills/a /home/dev/.claude/skills/a") ||
 		!slices.Contains(got, "cp -r /home/dev/Downloads/repo/skills/b /home/dev/.claude/skills/b") {

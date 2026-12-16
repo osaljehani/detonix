@@ -35,6 +35,7 @@ type Step struct {
 
 // Plan is how an artifact gets installed.
 type Plan struct {
+	SourceRoots  map[string]string // guest install directory -> original archive directory
 	Kind         string            // "skill" or "plugin"
 	Names        []string          // what will be installed, as the agent will know it
 	ArtifactDest string            // directory the artifact is unpacked into
@@ -122,6 +123,7 @@ func Install(inv static.Result, name string) (Plan, error) {
 			b, _ := json.MarshalIndent(doc, "", "  ")
 			p.ExtraFiles[path.Join(marketDir, ".claude-plugin/marketplace.json")] = string(b) + "\n"
 		}
+		p.SourceRoots = map[string]string{p.ArtifactDest: "."}
 		p.Steps = append(p.Steps, Step{Title: "add marketplace", Argv: []string{"claude", "plugin", "marketplace", "add", marketDir}, Cwd: Home, TimeoutSeconds: 120})
 		for _, n := range p.Names {
 			p.Steps = append(p.Steps, Step{Title: "install plugin " + n, Argv: []string{"claude", "plugin", "install", n + "@" + marketName}, Cwd: Home, TimeoutSeconds: 180})
@@ -140,6 +142,7 @@ func Install(inv static.Result, name string) (Plan, error) {
 
 	if len(skills) > 0 {
 		p := Plan{Kind: "skill", ArtifactDest: path.Join(Downloads, base)}
+		p.SourceRoots = map[string]string{p.ArtifactDest: "."}
 		p.Steps = append(p.Steps, Step{Title: "create skills directory", Argv: []string{"mkdir", "-p", SkillsDir}, Cwd: Home, TimeoutSeconds: 10})
 		used := map[string]bool{}
 		for i, s := range skills {
@@ -149,6 +152,7 @@ func Install(inv static.Result, name string) (Plan, error) {
 			}
 			used[dir] = true
 			p.Names = append(p.Names, dir)
+			p.SourceRoots[path.Join(SkillsDir, dir)] = s.Path
 			p.Steps = append(p.Steps, Step{Title: "install skill " + dir, Cwd: Home, TimeoutSeconds: 30,
 				Argv: []string{"cp", "-r", path.Join(p.ArtifactDest, s.Path), path.Join(SkillsDir, dir)}})
 		}

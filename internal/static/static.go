@@ -63,8 +63,16 @@ type Stats struct {
 	Links   int   `json:"links"`
 }
 
+// Preview holds original text from a regular archive member for the offline HTML report.
+type Preview struct {
+	Path      string
+	Lines     []string
+	Truncated bool
+}
+
 // Result is everything static analysis produced.
 type Result struct {
+	Previews   []Preview   `json:"-"`
 	Components []Component `json:"components"`
 	Findings   []Finding   `json:"findings"`
 	URLs       []string    `json:"urls"`
@@ -172,8 +180,40 @@ func hiddenRunes(line string) (string, bool) {
 }
 
 type analysis struct {
-	res  Result
-	urls map[string]bool
+	sourceBytes, sourceLines int
+	res                      Result
+	urls                     map[string]bool
+}
+
+// Keep bounded previews while the bytes are already in memory. Never open a
+// path supplied by the artifact or retain slices of the full scan buffer.
+func (a *analysis) preview(e evidence.TarEntry, data []byte, script bool) {
+	const maxFiles, maxBytes, maxLines = 128, 1 << 20, 12000
+	switch strings.ToLower(path.Ext(e.Name)) {
+	case ".md", ".json", ".yaml", ".yml", ".toml":
+	default:
+		if !script {
+			return
+		}
+	}
+	if len(a.res.Previews) >= maxFiles || a.sourceBytes >= maxBytes || a.sourceLines >= maxLines {
+		return
+	}
+	b := data[:min(len(data), 64<<10, maxBytes-a.sourceBytes)]
+	// A byte cap can cut through the last UTF-8 sequence.
+	if int64(len(b)) < e.Size {
+		for i := 0; i < utf8.UTFMax-1 && len(b) > 0 && !utf8.Valid(b); i++ {
+			b = b[:len(b)-1]
+		}
+	}
+	if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
+		return
+	}
+	lines := strings.SplitN(strings.TrimSuffix(string(b), "\n"), "\n", maxLines-a.sourceLines+1)
+	n := min(len(lines), maxLines-a.sourceLines)
+	a.res.Previews = append(a.res.Previews, Preview{Path: e.Name, Lines: lines[:n], Truncated: n < len(lines) || int64(len(b)) < e.Size})
+	a.sourceBytes += len(b)
+	a.sourceLines += n
 }
 
 func (a *analysis) add(f Finding) {
@@ -388,7 +428,9 @@ func Analyse(r io.Reader, lim evidence.TarLimits) (Result, error) {
 			a.res.Stats.Binary++
 			return nil
 		}
-		if isScript(e.Name, e.Mode&0o111 != 0, data) {
+		script := isScript(e.Name, e.Mode&0o111 != 0, data)
+		a.preview(e, data, script)
+		if script {
 			a.res.Stats.Scripts++
 		}
 		a.inventory(e.Name, data)

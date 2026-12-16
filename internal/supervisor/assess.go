@@ -13,12 +13,17 @@ var errLogEnd = errors.New("the log does not end at the last record written (rec
 
 // assess judges a run from its event log as written. It goes through the log as a stream, once
 // per pass, verifying the chain each time and that the log ends at head, the writer's last
-// record; it never holds more than one record of it: a run at the event limit would otherwise
-// take hundreds of MiB of host memory. It returns the result and the events the findings cite,
-// which is all the report shows.
-func assess(evPath, head string, en *detect.Engine, cov detect.Coverage) (detect.Result, map[int64]evidence.Event, error) {
+// record; only cited records are retained in full. The optional observer sees each record once
+// for a bounded timeline. Its output is usable only after all passes verify.
+func assess(evPath, head string, en *detect.Engine, cov detect.Coverage, observe func(evidence.Event)) (detect.Result, map[int64]evidence.Event, error) {
 	src := func(fn func(evidence.Event) error) error {
-		_, last, err := evidence.ScanEventLog(evPath, fn)
+		_, last, err := evidence.ScanEventLog(evPath, func(e evidence.Event) error {
+			if observe != nil {
+				observe(e)
+			}
+			return fn(e)
+		})
+		observe = nil // Only the first pass feeds the timeline.
 		if err == nil && last != head {
 			err = errLogEnd
 		}

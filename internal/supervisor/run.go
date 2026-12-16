@@ -1063,7 +1063,8 @@ func Run(ctx context.Context, cfg Config) (out Outcome, err error) {
 	if err := log.Close(); err != nil {
 		return out, err
 	}
-	res, cited, err := assess(evPath, log.Head(), cfg.Rules, cov)
+	rep := report.Report{Manifest: m, Static: cfg.Static, SourceRoots: plan.SourceRoots, Replayed: cfg.Replay}
+	res, cited, err := assess(evPath, log.Head(), cfg.Rules, cov, rep.Observe)
 	if err != nil {
 		return out, fmt.Errorf("event log: %w", err)
 	}
@@ -1081,8 +1082,8 @@ func Run(ctx context.Context, cfg Config) (out Outcome, err error) {
 	}
 	_ = b.WriteJSON("inference/usage.json", out.Usage)
 	_ = b.WriteJSON("network/attempts.json", flows.Attempts())
-	rep := report.Report{Manifest: m, Status: out.Status, Note: out.Note, Duration: out.Duration, Replayed: cfg.Replay,
-		Result: res, Static: cfg.Static, Usage: out.Usage, Evidence: cited}
+	rep.Status, rep.Note, rep.Duration = out.Status, out.Note, out.Duration
+	rep.Result, rep.Usage, rep.Evidence = res, out.Usage, cited
 	var html, js bytes.Buffer
 	if err := rep.WriteHTML(&html); err != nil {
 		return out, err

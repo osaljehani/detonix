@@ -316,19 +316,30 @@ func (c *Client) call(req request, wantFDs int) (response, []*os.File, *net.Unix
 	if err != nil {
 		return response{}, nil, nil, fmt.Errorf("cannot reach detonix-netd at %s (run `detonix setup`): %w", sock, err)
 	}
-	b, _ := json.Marshal(req)
-	if _, err := conn.Write(append(b, '\n')); err != nil {
+	resp, files, err := exchange(conn, req, wantFDs)
+	if err != nil {
 		conn.Close()
 		return response{}, nil, nil, err
 	}
+	return resp, files, conn, nil
+}
+
+// exchange sends one request on conn and reads the reply. It leaves conn open.
+func exchange(conn *net.UnixConn, req request, wantFDs int) (response, []*os.File, error) {
+	b, _ := json.Marshal(req)
+	// A helper that refuses the caller replies and closes without reading, so the write can
+	// fail while the refusal is already waiting to be read. Read before giving up.
+	_, werr := conn.Write(append(b, '\n'))
 	buf := make([]byte, 64<<10)
 	oob := make([]byte, unix.CmsgSpace(4*8))
 	conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	n, oobn, _, _, err := conn.ReadMsgUnix(buf, oob)
 	conn.SetReadDeadline(time.Time{})
+	if werr != nil && (err != nil || n == 0) {
+		return response{}, nil, fmt.Errorf("detonix-netd: %w", werr)
+	}
 	if err != nil {
-		conn.Close()
-		return response{}, nil, nil, fmt.Errorf("detonix-netd: %w", err)
+		return response{}, nil, fmt.Errorf("detonix-netd: %w", err)
 	}
 	var files []*os.File
 	if oobn > 0 {
@@ -346,22 +357,21 @@ func (c *Client) call(req request, wantFDs int) (response, []*os.File, *net.Unix
 		for _, f := range files {
 			f.Close()
 		}
-		conn.Close()
 	}
 	var resp response
 	if err := json.Unmarshal(buf[:n], &resp); err != nil {
 		closeAll()
-		return response{}, nil, nil, fmt.Errorf("detonix-netd sent an unreadable reply: %w", err)
+		return response{}, nil, fmt.Errorf("detonix-netd sent an unreadable reply: %w", err)
 	}
 	if !resp.OK {
 		closeAll()
-		return response{}, nil, nil, fmt.Errorf("detonix-netd: %s", resp.Error)
+		return response{}, nil, fmt.Errorf("detonix-netd: %s", resp.Error)
 	}
 	if len(files) != wantFDs {
 		closeAll()
-		return response{}, nil, nil, fmt.Errorf("detonix-netd sent %d descriptors, expected %d", len(files), wantFDs)
+		return response{}, nil, fmt.Errorf("detonix-netd sent %d descriptors, expected %d", len(files), wantFDs)
 	}
-	return resp, files, conn, nil
+	return resp, files, nil
 }
 
 // Create makes the run's network namespace and returns the gateway's sockets.

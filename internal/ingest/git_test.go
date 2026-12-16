@@ -43,11 +43,11 @@ func TestRepositoryTreeBecomesTheSameArtifactAsTheSameDirectory(t *testing.T) {
 	files := map[string]string{"SKILL.md": "# skill", "scripts/run.sh": "echo hi"}
 	repo := memRepo(t, files, nil)
 	var buf bytes.Buffer
-	art, err := fromRepo(repo, "https://example.com/a/b", &buf)
+	art, err := fromRepo(repo, "https://example.com/a/b", &buf, DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromDir, _ := FromDir(writeTree(t, files), &bytes.Buffer{})
+	fromDir, _ := FromDir(writeTree(t, files), &bytes.Buffer{}, DefaultLimits())
 	if art.Kind != KindGit || len(art.Commit) != 40 {
 		t.Fatalf("kind=%s commit=%q", art.Kind, art.Commit)
 	}
@@ -58,7 +58,7 @@ func TestRepositoryTreeBecomesTheSameArtifactAsTheSameDirectory(t *testing.T) {
 
 func TestRepositorySymlinksAreRecordedNotResolved(t *testing.T) {
 	repo := memRepo(t, map[string]string{"SKILL.md": "x"}, map[string]string{"link": "/etc/shadow"})
-	art, err := fromRepo(repo, "https://example.com/a/b", &bytes.Buffer{})
+	art, err := fromRepo(repo, "https://example.com/a/b", &bytes.Buffer{}, DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}

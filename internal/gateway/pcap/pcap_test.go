@@ -144,7 +144,7 @@ func TestFlowsSummariseWhatTheGuestTriedToReach(t *testing.T) {
 	}
 	syn := eth(gwMAC, guestMAC, 0x0800, ipv4(6, "10.77.0.2", "172.16.0.10", tcp(40000, 3001, 0x02)))
 	add(syn)
-	add(syn)                                                                                        // retransmission
+	add(syn)                                                                                       // retransmission
 	add(eth(gwMAC, guestMAC, 0x0800, ipv4(6, "10.77.0.2", "172.16.0.10", tcp(40000, 3001, 0x10)))) // bare ACK: not an attempt
 	add(eth(guestMAC, gwMAC, 0x0800, ipv4(6, "172.16.0.10", "10.77.0.2", tcp(3001, 40000, 0x12)))) // reply from the gateway side
 	add(eth(gwMAC, guestMAC, 0x0800, ipv4(17, "10.77.0.2", "8.8.8.8", udp(5000, 53, []byte("q")))))

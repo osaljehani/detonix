@@ -434,3 +434,22 @@ func TestTextFromTheGuestCannotDriveTheTerminal(t *testing.T) {
 		t.Fatalf("control characters reached the terminal from report:\n%q", out)
 	}
 }
+
+func TestRunTakesInTheArtifactWithinThePolicysIntakeLimits(t *testing.T) {
+	w := newWorld(t)
+	os.WriteFile(filepath.Join(w.skill, "model.bin"), bytes.Repeat([]byte{1}, 2<<20), 0o644)
+	pol := filepath.Join(t.TempDir(), "policy.yaml")
+	os.WriteFile(pol, []byte("intake:\n  max_file_mib: 1\n"), 0o644)
+	code, _, errb := w.invoke("run", "--policy", pol, w.skill)
+	// Refused by intake itself, before anything reads the artifact again.
+	if code != 1 || !strings.Contains(errb, "ingest ") || !strings.Contains(errb, `"model.bin" is larger than 1048576 bytes`) {
+		t.Fatalf("exit %d: %s", code, errb)
+	}
+	if len(w.backend.Launched) != 0 {
+		t.Fatal("a VM was started")
+	}
+	os.WriteFile(pol, []byte("intake:\n  max_file_mib: 4\n"), 0o644)
+	if code, out, errb := w.invoke("run", "--policy", pol, w.skill); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+}

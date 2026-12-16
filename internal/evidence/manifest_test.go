@@ -120,3 +120,27 @@ func TestValidateManifestRequiresPins(t *testing.T) {
 		}
 	}
 }
+
+// Runs recorded before intake limits were part of the policy were taken in under the default
+// limits, so their manifests still load, validate and can be repeated.
+func TestManifestFromBeforeIntakeLimitsLoadsWithTheDefaults(t *testing.T) {
+	m := sampleManifest()
+	m.Policy.Intake = policy.Intake{}
+	path := filepath.Join(t.TempDir(), "manifest.json")
+	if err := m.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	old := strings.Replace(string(b), `"intake"`, `"unused_intake"`, 1)
+	os.WriteFile(path, []byte(old), 0o644)
+	got, err := LoadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Policy.Intake != policy.Default().Intake {
+		t.Fatalf("intake = %+v, want the defaults", got.Policy.Intake)
+	}
+	if err := got.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -62,7 +62,7 @@ Everything that crosses the line is data, parsed by memory-safe code with explic
 | T16 | Sample detects the sandbox and stays quiet | Developer persona, per-run clock offset, differential baseline. Mitigation only. | Not verifiable in general |
 | T17 | Prompt injection against Detonix's own analysis | M1 uses no model for analysis. Detection is rules over events. | Design |
 | T18 | Host Falco pages the owner during a run | Sample syscalls happen in a guest kernel that host Falco does not see. | Host-impact check |
-| T19 | Hostile repository or server exhausts host memory or disk | Every byte a fetch receives counts against 1 GiB; the pack is spooled to disk and its object headers checked (64 MiB an object, 1 GiB in all, deltas by the size they rebuild) before `go-git` parses it; file content is read from the clone only as the tar is streamed out. An artifact too big for the run's scratch disk is refused before any VM starts. | Unit tests against a smart-HTTP server and hand-made packs |
+| T19 | Hostile repository, archive or server exhausts host memory or disk | Every byte a fetch receives counts against the policy's limit (1 GiB by default); the pack is spooled to disk and its object headers checked (by default 64 MiB an object, 1 GiB in all; deltas by the size they rebuild) before `go-git` parses it. File content, from a clone, a directory or an archive, is never held in memory: it is streamed into the tar from the clone or from an unlinked spool file. A policy can raise the limits only up to a fixed ceiling (6 GiB of content, 8 GiB fetched), and an artifact too big for the run's scratch disk is refused before any VM starts. | Unit tests against a smart-HTTP server and hand-made packs |
 
 ## Residual risk
 

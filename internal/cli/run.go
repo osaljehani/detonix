@@ -193,7 +193,7 @@ func (a *app) run(args []string) error {
 		return err
 	}
 	fmt.Fprintf(a.Stderr, "Fetching %s\n", src)
-	art, err := ingest.Ingest(src, f)
+	art, err := ingest.Ingest(src, f, ingest.LimitsFor(m.Policy.Intake))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -313,7 +313,7 @@ func (a *app) detonate(m evidence.Manifest, bundle *evidence.Bundle, tarPath, ke
 	if err != nil {
 		return err
 	}
-	inv, err := static.Analyse(tf)
+	inv, err := static.Analyse(tf, ingest.LimitsFor(m.Policy.Intake).Tar())
 	tf.Close()
 	if err != nil {
 		os.RemoveAll(bundle.Dir)

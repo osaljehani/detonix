@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/osaljehani/detonix/internal/evidence"
+	"github.com/osaljehani/detonix/internal/policy"
 )
 
 // Kinds of source.
@@ -33,15 +34,49 @@ const (
 	KindGit       = "git"
 )
 
-// Limits bounds what intake accepts. Artifacts are skills and plugins, and also whole agent
-// harnesses and AI tools, so the limits fit the largest such repositories measured (see
-// measuredRepositories in the tests: up to 15k files, 716 MiB, a 31 MiB file) with room to
-// grow, while still refusing datasets and model weights.
-var Limits = evidence.TarLimits{
-	MaxEntries:    50_000,
-	MaxTotalBytes: 1 << 30,
-	MaxFileBytes:  64 << 20,
-	MaxNameBytes:  1024,
+// Limits bounds what intake accepts and, for a git URL, what it fetches. They come from the
+// run's policy (see LimitsFor); the defaults fit the largest agent harnesses and AI tools
+// measured (see measuredRepositories in the tests: up to 15k files, 716 MiB, a 31 MiB file)
+// with room to grow, while still refusing datasets and model weights.
+type Limits struct {
+	MaxEntries    int
+	MaxTotalBytes int64 // file content, all files
+	MaxFileBytes  int64
+	// MaxFetchBytes bounds what one git fetch may receive, counted on the wire as it arrives:
+	// the reference advertisement and the pack together. A depth-1 pack is about the size of
+	// the compressed tip tree.
+	MaxFetchBytes int64
+	FetchTimeout  time.Duration
+}
+
+// maxNameBytes bounds a member's name and a link's target.
+const maxNameBytes = 1024
+
+// LimitsFor turns a policy's intake section into limits.
+func LimitsFor(in policy.Intake) Limits {
+	return Limits{
+		MaxEntries:    in.MaxEntries,
+		MaxTotalBytes: int64(in.MaxTotalMiB) << 20,
+		MaxFileBytes:  int64(in.MaxFileMiB) << 20,
+		MaxFetchBytes: int64(in.MaxFetchMiB) << 20,
+		FetchTimeout:  time.Duration(in.FetchTimeoutSeconds) * time.Second,
+	}
+}
+
+// DefaultLimits are the limits of the default policy.
+func DefaultLimits() Limits { return LimitsFor(policy.Default().Intake) }
+
+// MaxTarBytes is the size of the largest tar these limits admit: all the content, then per
+// entry a header block, a PAX header block, PAX records for a name and a link target of the
+// longest length allowed, and up to a block of padding; then the two end-of-archive blocks.
+func (l Limits) MaxTarBytes() int64 {
+	paxBlocks := int64(2*maxNameBytes+100+511) / 512
+	return l.MaxTotalBytes + int64(l.MaxEntries)*(3+paxBlocks)*512 + 2*512
+}
+
+// Tar is the limits as ReadTar takes them.
+func (l Limits) Tar() evidence.TarLimits {
+	return evidence.TarLimits{MaxEntries: l.MaxEntries, MaxTotalBytes: l.MaxTotalBytes, MaxFileBytes: l.MaxFileBytes, MaxNameBytes: maxNameBytes}
 }
 
 // Artifact describes what was taken in.
@@ -54,33 +89,71 @@ type Artifact struct {
 	Notes  []string            `json:"notes,omitempty"` // things left out, and why
 }
 
+// member is one entry of the artifact. A file's content is never held in memory: it is read
+// from open, size bytes, only as the tar is written. It sits in the git clone, or in the
+// builder's spool for a directory or an archive.
 type member struct {
-	typ     string
-	exec    bool
-	link    string
-	content []byte
-	// A member read only when the tar is written, so that its content is never all held in
-	// memory at once: size bytes from open. Used for git blobs, which sit in the clone.
+	typ  string
+	exec bool
+	link string
 	size int64
 	open func() (io.ReadCloser, error)
-}
-
-func (m *member) contentSize() int64 {
-	if m.open != nil {
-		return m.size
-	}
-	return int64(len(m.content))
 }
 
 // builder collects members and writes them out in one canonical form, so that the same files
 // give the same digest whether they arrived as a directory, an archive or a repository.
 type builder struct {
+	lim     Limits
 	members map[string]*member
 	total   int64
 	notes   []string
+	spool   *os.File // file content from a directory or an archive, end to end
+	spooled int64
 }
 
-func newBuilder() *builder { return &builder{members: map[string]*member{}} }
+func newBuilder(lim Limits) *builder {
+	b := &builder{lim: lim, members: map[string]*member{}}
+	if def := DefaultLimits(); lim.MaxEntries > def.MaxEntries || lim.MaxTotalBytes > def.MaxTotalBytes ||
+		lim.MaxFileBytes > def.MaxFileBytes || lim.MaxFetchBytes > def.MaxFetchBytes || lim.FetchTimeout > def.FetchTimeout {
+		b.note("intake limits raised by policy: %d files, %d MiB in all, %d MiB per file; git fetch %d MiB, %s",
+			lim.MaxEntries, lim.MaxTotalBytes>>20, lim.MaxFileBytes>>20, lim.MaxFetchBytes>>20, lim.FetchTimeout)
+	}
+	return b
+}
+
+// close releases the spool. Its file was unlinked when it was made, so nothing is left behind
+// even if the process is killed.
+func (b *builder) close() {
+	if b.spool != nil {
+		b.spool.Close()
+	}
+}
+
+// spoolFile copies a file's content to the spool, refusing it past the per-file limit, and
+// returns a member that reads it back.
+func (b *builder) spoolFile(r io.Reader, name string, exec bool) (*member, error) {
+	if b.spool == nil {
+		f, err := os.CreateTemp("", "detonix-intake-")
+		if err != nil {
+			return nil, err
+		}
+		os.Remove(f.Name())
+		b.spool = f
+	}
+	off := b.spooled
+	n, err := io.Copy(b.spool, io.LimitReader(r, b.lim.MaxFileBytes+1))
+	b.spooled += n
+	if err != nil {
+		return nil, fmt.Errorf("read %q: %w", name, err)
+	}
+	if n > b.lim.MaxFileBytes {
+		return nil, fmt.Errorf("%w: %q is larger than %d bytes", evidence.ErrLimit, name, b.lim.MaxFileBytes)
+	}
+	spool := b.spool
+	return &member{typ: evidence.TypeFile, exec: exec, size: n, open: func() (io.ReadCloser, error) {
+		return io.NopCloser(io.NewSectionReader(spool, off, n)), nil
+	}}, nil
+}
 
 func (b *builder) note(format string, a ...any) { b.notes = append(b.notes, fmt.Sprintf(format, a...)) }
 
@@ -92,8 +165,8 @@ func (b *builder) add(name string, m *member) error {
 	if clean == "" {
 		return nil
 	}
-	if len(clean) > Limits.MaxNameBytes || len(m.link) > Limits.MaxNameBytes {
-		return fmt.Errorf("%w: name longer than %d bytes", evidence.ErrLimit, Limits.MaxNameBytes)
+	if len(clean) > maxNameBytes || len(m.link) > maxNameBytes {
+		return fmt.Errorf("%w: name longer than %d bytes", evidence.ErrLimit, maxNameBytes)
 	}
 	if clean == ".git" || strings.HasPrefix(clean, ".git/") {
 		if len(b.notes) == 0 || !strings.HasPrefix(b.notes[len(b.notes)-1], "left out .git") {
@@ -101,12 +174,12 @@ func (b *builder) add(name string, m *member) error {
 		}
 		return nil
 	}
-	if _, dup := b.members[clean]; !dup && len(b.members) >= Limits.MaxEntries {
-		return fmt.Errorf("%w: more than %d entries", evidence.ErrLimit, Limits.MaxEntries)
+	if _, dup := b.members[clean]; !dup && len(b.members) >= b.lim.MaxEntries {
+		return fmt.Errorf("%w: more than %d entries", evidence.ErrLimit, b.lim.MaxEntries)
 	}
-	b.total += m.contentSize()
-	if b.total > Limits.MaxTotalBytes {
-		return fmt.Errorf("%w: more than %d bytes of content", evidence.ErrLimit, Limits.MaxTotalBytes)
+	b.total += m.size
+	if b.total > b.lim.MaxTotalBytes {
+		return fmt.Errorf("%w: more than %d bytes of content", evidence.ErrLimit, b.lim.MaxTotalBytes)
 	}
 	b.members[clean] = m
 	for dir := path.Dir(clean); dir != "."; dir = path.Dir(dir) {
@@ -117,16 +190,16 @@ func (b *builder) add(name string, m *member) error {
 	return nil
 }
 
-// readLimited reads a member's content, refusing anything over the per-file limit.
-func readLimited(r io.Reader, name string) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, Limits.MaxFileBytes+1))
+// readLink reads a link target stored as content, refusing one longer than a name may be.
+func readLink(r io.Reader, name string) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxNameBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read %q: %w", name, err)
+		return "", fmt.Errorf("read %q: %w", name, err)
 	}
-	if int64(len(data)) > Limits.MaxFileBytes {
-		return nil, fmt.Errorf("%w: %q is larger than %d bytes", evidence.ErrLimit, name, Limits.MaxFileBytes)
+	if len(data) > maxNameBytes {
+		return "", fmt.Errorf("%w: link %q has a target longer than %d bytes", evidence.ErrLimit, name, maxNameBytes)
 	}
-	return data, nil
+	return string(data), nil
 }
 
 // finish streams the canonical tar to w, hashing it and listing it as it goes, so the
@@ -139,7 +212,7 @@ func (b *builder) finish(w io.Writer, art Artifact) (Artifact, error) {
 	pr, pw := io.Pipe()
 	listed := make(chan listing, 1)
 	go func() {
-		files, err := evidence.ListTar(pr, evidence.DefaultTarLimits)
+		files, err := evidence.ListTar(pr, b.lim.Tar())
 		if err != nil {
 			pr.CloseWithError(err)
 		} else {
@@ -179,7 +252,7 @@ func (b *builder) writeTar(out io.Writer) error {
 		case evidence.TypeSymlink:
 			h.Typeflag, h.Mode, h.Linkname = tar.TypeSymlink, 0o777, m.link
 		default:
-			h.Typeflag, h.Mode, h.Size = tar.TypeReg, 0o644, m.contentSize()
+			h.Typeflag, h.Mode, h.Size = tar.TypeReg, 0o644, m.size
 			if m.exec {
 				h.Mode = 0o755
 			}
@@ -196,8 +269,7 @@ func (b *builder) writeTar(out io.Writer) error {
 
 func (m *member) writeContent(w io.Writer, name string) error {
 	if m.open == nil {
-		_, err := w.Write(m.content)
-		return err
+		return nil
 	}
 	r, err := m.open()
 	if err != nil {
@@ -216,8 +288,9 @@ func (m *member) writeContent(w io.Writer, name string) error {
 
 // FromDir takes in a local directory. Symbolic links are recorded with their target text and
 // are never opened, so a link pointing outside the directory cannot pull host files in.
-func FromDir(dir string, w io.Writer) (Artifact, error) {
-	b := newBuilder()
+func FromDir(dir string, w io.Writer, lim Limits) (Artifact, error) {
+	b := newBuilder(lim)
+	defer b.close()
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -250,11 +323,11 @@ func FromDir(dir string, w io.Writer) (Artifact, error) {
 				return err
 			}
 			defer f.Close()
-			data, err := readLimited(f, rel)
+			m, err := b.spoolFile(f, rel, fi.Mode()&0o111 != 0)
 			if err != nil {
 				return err
 			}
-			return b.add(rel, &member{typ: evidence.TypeFile, exec: fi.Mode()&0o111 != 0, content: data})
+			return b.add(rel, m)
 		default:
 			b.note("left out %s: not a regular file, directory or link", rel)
 			return nil
@@ -268,7 +341,7 @@ func FromDir(dir string, w io.Writer) (Artifact, error) {
 
 // FromArchive takes in a .zip, .tar, .tar.gz or .tgz file. The format is decided by content,
 // not by file name.
-func FromArchive(file string, w io.Writer) (Artifact, error) {
+func FromArchive(file string, w io.Writer, lim Limits) (Artifact, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return Artifact{}, err
@@ -279,7 +352,8 @@ func FromArchive(file string, w io.Writer) (Artifact, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return Artifact{}, err
 	}
-	b := newBuilder()
+	b := newBuilder(lim)
+	defer b.close()
 	switch {
 	case n >= 4 && bytes.Equal(magic, []byte("PK\x03\x04")):
 		err = b.fromZip(f)
@@ -298,18 +372,18 @@ func FromArchive(file string, w io.Writer) (Artifact, error) {
 }
 
 func (b *builder) fromTar(r io.Reader) error {
-	return evidence.ReadTar(r, Limits, func(e evidence.TarEntry, content io.Reader) error {
+	return evidence.ReadTar(r, b.lim.Tar(), func(e evidence.TarEntry, content io.Reader) error {
 		switch e.Type {
 		case evidence.TypeDir:
 			return b.add(e.Name, &member{typ: evidence.TypeDir})
 		case evidence.TypeSymlink:
 			return b.add(e.Name, &member{typ: evidence.TypeSymlink, link: e.Linkname})
 		case evidence.TypeFile:
-			data, err := readLimited(content, e.Name)
+			m, err := b.spoolFile(content, e.Name, e.Mode&0o111 != 0)
 			if err != nil {
 				return err
 			}
-			return b.add(e.Name, &member{typ: evidence.TypeFile, exec: e.Mode&0o111 != 0, content: data})
+			return b.add(e.Name, m)
 		default:
 			b.note("left out %s: %s entries are not part of an artifact", e.Name, e.Type)
 			return nil
@@ -326,8 +400,8 @@ func (b *builder) fromZip(f *os.File) error {
 	if err != nil {
 		return err
 	}
-	if len(zr.File) > Limits.MaxEntries {
-		return fmt.Errorf("%w: more than %d entries", evidence.ErrLimit, Limits.MaxEntries)
+	if len(zr.File) > b.lim.MaxEntries {
+		return fmt.Errorf("%w: more than %d entries", evidence.ErrLimit, b.lim.MaxEntries)
 	}
 	for _, zf := range zr.File {
 		mode := zf.Mode()
@@ -349,14 +423,19 @@ func (b *builder) fromZip(f *os.File) error {
 		if err != nil {
 			return err
 		}
-		data, err := readLimited(rc, zf.Name) // the declared size is not trusted
+		// Read within the limits; the size the zip declares is not trusted.
+		var m *member
+		if mode&fs.ModeSymlink != 0 {
+			var link string
+			if link, err = readLink(rc, zf.Name); err == nil {
+				m = &member{typ: evidence.TypeSymlink, link: link}
+			}
+		} else {
+			m, err = b.spoolFile(rc, zf.Name, mode&0o111 != 0)
+		}
 		rc.Close()
 		if err != nil {
 			return err
-		}
-		m := &member{typ: evidence.TypeFile, exec: mode&0o111 != 0, content: data}
-		if mode&fs.ModeSymlink != 0 {
-			m = &member{typ: evidence.TypeSymlink, link: string(data)}
 		}
 		if err := b.add(zf.Name, m); err != nil {
 			return err
@@ -380,23 +459,24 @@ func checkRemote(source string) (*url.URL, error) {
 	return u, nil
 }
 
-// Ingest takes in an artifact from a local directory, a local archive or an https git URL.
-func Ingest(source string, w io.Writer) (Artifact, error) {
+// Ingest takes in an artifact from a local directory, a local archive or an https git URL,
+// within the given limits.
+func Ingest(source string, w io.Writer, lim Limits) (Artifact, error) {
 	if looksRemote(source) {
 		if _, err := checkRemote(source); err != nil {
 			return Artifact{}, fmt.Errorf("ingest %s: %w", source, err)
 		}
-		return FromGit(source, w)
+		return FromGit(source, w, lim)
 	}
 	fi, err := os.Stat(source)
 	if err != nil {
 		return Artifact{}, fmt.Errorf("ingest: %w", err)
 	}
 	if fi.IsDir() {
-		return FromDir(source, w)
+		return FromDir(source, w, lim)
 	}
 	if fi.Mode().IsRegular() {
-		return FromArchive(source, w)
+		return FromArchive(source, w, lim)
 	}
 	return Artifact{}, fmt.Errorf("ingest %s: not a directory or an archive", source)
 }

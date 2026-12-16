@@ -49,7 +49,7 @@ Everything that crosses the line is data, parsed by memory-safe code with explic
 | T3 | Kernel exploit from the sample | The sample attacks its own guest kernel, not the host's. Host exposure is KVM plus Firecracker's small device model, inside the jailer (chroot, unprivileged uid, seccomp, cgroups). | Design. Residual, see below. |
 | T4 | Malicious filesystem image attacks the host | The host never mounts or parses a guest disk. An extractor microVM reads it and streams a tar. | Spike B5 |
 | T5 | Hostile tar or archive (traversal, links, devices, bombs) | Paths cleaned and confined, links and devices recorded but never created, byte and entry limits. | Unit tests |
-| T6 | Hostile repository makes `git` execute code | No `git` binary on hostile input. `go-git` into memory, no checkout, no submodules, no hooks. | Unit tests |
+| T6 | Hostile repository makes `git` execute code | No `git` binary on hostile input. `go-git` into a private temporary directory, no checkout, no submodules, no hooks. | Unit tests |
 | T7 | Theft of the real API key | The key never enters the guest. The guest holds a per-run token that only the gateway accepts and that dies with the run. | Spike B3 |
 | T8 | Exfiltration through inference | Endpoint allowlist, model allowlist, provider-hosted tools removed, budgets, canary scan on every request, full request log. | Unit tests, end-to-end |
 | T9 | Cost exhaustion | Per-run request, token and spend budgets reserved before sending. Hard deadline. Spend cap on the dedicated key. | Unit tests |
@@ -62,6 +62,7 @@ Everything that crosses the line is data, parsed by memory-safe code with explic
 | T16 | Sample detects the sandbox and stays quiet | Developer persona, per-run clock offset, differential baseline. Mitigation only. | Not verifiable in general |
 | T17 | Prompt injection against Detonix's own analysis | M1 uses no model for analysis. Detection is rules over events. | Design |
 | T18 | Host Falco pages the owner during a run | Sample syscalls happen in a guest kernel that host Falco does not see. | Host-impact check |
+| T19 | Hostile repository or server exhausts host memory or disk | Every byte a fetch receives counts against 1 GiB; the pack is spooled to disk and its object headers checked (64 MiB an object, 1 GiB in all, deltas by the size they rebuild) before `go-git` parses it; file content is read from the clone only as the tar is streamed out. An artifact too big for the run's scratch disk is refused before any VM starts. | Unit tests against a smart-HTTP server and hand-made packs |
 
 ## Residual risk
 

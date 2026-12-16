@@ -2,48 +2,75 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
-	"time"
 
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
-	"github.com/go-git/go-git/v5/storage/memory"
 
 	"github.com/osaljehani/detonix/internal/evidence"
 )
 
-// cloneTimeout bounds how long a fetch may take.
-const cloneTimeout = 2 * time.Minute
-
-// FromGit fetches the tip of a repository over https into memory and takes in its tree. The
-// source may end in "#<branch-or-tag>". No working tree is created, no submodule is fetched
-// and no credential is offered.
+// FromGit fetches the tip of a repository over https and takes in its tree. The source may
+// end in "#<branch-or-tag>". No working tree is created, no submodule is fetched and no
+// credential is offered. Every byte received counts against MaxFetchBytes, the pack is
+// checked against the intake limits before it is parsed, and the repository is kept in a
+// temporary directory on disk, so a large or hostile repository cannot exhaust host memory.
 func FromGit(source string, w io.Writer) (Artifact, error) {
 	repoURL, ref, _ := strings.Cut(source, "#")
 	if _, err := checkRemote(repoURL); err != nil {
 		return Artifact{}, fmt.Errorf("ingest %s: %w", source, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cloneTimeout)
+	useCountingTransport()
+	budget := newFetchBudget(MaxFetchBytes)
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), budgetKey{}, budget), FetchTimeout)
 	defer cancel()
-	opts := &git.CloneOptions{
-		URL:               repoURL,
-		Depth:             1,
-		SingleBranch:      true,
-		Tags:              git.NoTags,
-		RecurseSubmodules: git.NoRecurseSubmodules,
+	tmp, err := os.MkdirTemp("", "detonix-fetch-")
+	if err != nil {
+		return Artifact{}, fmt.Errorf("ingest %s: %w", source, err)
+	}
+	defer os.RemoveAll(tmp)
+
+	clone := func(name plumbing.ReferenceName) (*git.Repository, error) {
+		dir, err := os.MkdirTemp(tmp, "repo-")
+		if err != nil {
+			return nil, err
+		}
+		st := newSpoolStorage(dir)
+		defer func() {
+			if err != nil {
+				st.Close()
+			}
+		}()
+		repo, err := git.CloneContext(ctx, st, nil, &git.CloneOptions{
+			URL:               repoURL,
+			ReferenceName:     name,
+			Depth:             1,
+			SingleBranch:      true,
+			Tags:              git.NoTags,
+			RecurseSubmodules: git.NoRecurseSubmodules,
+		})
+		switch {
+		case err == nil:
+			return repo, nil
+		case budget.exceeded.Load():
+			err = budget.err()
+		case st.refused != nil:
+			err = st.refused
+		}
+		return nil, err
 	}
 	var repo *git.Repository
-	var err error
 	if ref == "" {
-		repo, err = git.CloneContext(ctx, memory.NewStorage(), nil, opts)
+		repo, err = clone("")
 	} else {
 		for _, name := range []plumbing.ReferenceName{plumbing.NewBranchReferenceName(ref), plumbing.NewTagReferenceName(ref)} {
-			opts.ReferenceName = name
-			if repo, err = git.CloneContext(ctx, memory.NewStorage(), nil, opts); err == nil {
+			if repo, err = clone(name); err == nil || errors.Is(err, evidence.ErrLimit) {
 				break
 			}
 		}
@@ -51,6 +78,7 @@ func FromGit(source string, w io.Writer) (Artifact, error) {
 	if err != nil {
 		return Artifact{}, fmt.Errorf("ingest %s: fetch: %w", source, err)
 	}
+	defer repo.Storer.(*spoolStorage).Close()
 	return fromRepo(repo, source, w)
 }
 
@@ -94,17 +122,18 @@ func fromRepo(repo *git.Repository, source string, w io.Writer) (Artifact, error
 			if blob.Size > Limits.MaxFileBytes {
 				return Artifact{}, fmt.Errorf("%w: %q is larger than %d bytes", evidence.ErrLimit, name, Limits.MaxFileBytes)
 			}
-			r, err := blob.Reader()
-			if err != nil {
-				return Artifact{}, err
-			}
-			data, err := readLimited(r, name)
-			r.Close()
-			if err != nil {
-				return Artifact{}, err
-			}
-			m := &member{typ: evidence.TypeFile, exec: entry.Mode == filemode.Executable, content: data}
+			// File content stays in the clone until the tar is written; link targets are short.
+			m := &member{typ: evidence.TypeFile, exec: entry.Mode == filemode.Executable, size: blob.Size, open: blob.Reader}
 			if entry.Mode == filemode.Symlink {
+				r, err := blob.Reader()
+				if err != nil {
+					return Artifact{}, err
+				}
+				data, err := readLimited(r, name)
+				r.Close()
+				if err != nil {
+					return Artifact{}, err
+				}
 				m = &member{typ: evidence.TypeSymlink, link: string(data)}
 			}
 			if err := b.add(name, m); err != nil {

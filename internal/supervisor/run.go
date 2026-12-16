@@ -847,6 +847,26 @@ func newToken() (string, error) {
 	return "dtx-" + hex.EncodeToString(b), nil
 }
 
+// scratchReserve is the scratch disk kept for the agent itself, its baseline and the
+// artifact's own writes, besides the artifact's two copies.
+const scratchReserve = 512 << 20
+
+// fitsScratch refuses an artifact that cannot fit on the run's scratch disk: it is unpacked
+// there and installed (a second copy) there, next to everything the agent writes. Without
+// this a large harness would fail part way through with a bare "no space left on device".
+func fitsScratch(artifactTar string, scratchMiB int) error {
+	st, err := os.Stat(artifactTar)
+	if err != nil {
+		return err
+	}
+	need := 2*st.Size() + scratchReserve
+	if need > int64(scratchMiB)<<20 {
+		return fmt.Errorf("the artifact (%d MiB) needs a scratch disk of at least %d MiB, as it is unpacked and then installed beside the agent's own files; raise guest.scratch_mib in the policy (now %d, at most 16384)",
+			st.Size()>>20, (need+1<<20-1)>>20, scratchMiB)
+	}
+	return nil
+}
+
 // Run carries out one detonation and writes its evidence bundle. An error means the run
 // could not be carried out and nothing can be said about the artifact; every other result,
 // including a run stopped by its deadline, comes back as an Outcome.
@@ -866,6 +886,9 @@ func Run(ctx context.Context, cfg Config) (out Outcome, err error) {
 	}
 	scns, err := scenarios.Select(m.Scenarios)
 	if err != nil {
+		return out, err
+	}
+	if err := fitsScratch(cfg.ArtifactTar, m.Policy.Guest.ScratchMiB); err != nil {
 		return out, err
 	}
 	b := cfg.Bundle

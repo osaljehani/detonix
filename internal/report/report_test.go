@@ -146,3 +146,16 @@ func TestCleanVerdictStatesCoverageAndIncompleteRunsSaySo(t *testing.T) {
 		t.Error("coverage notes are not shown")
 	}
 }
+
+func TestHTMLReportCarriesItsFontsInline(t *testing.T) {
+	out := html(t, sample())
+	if !strings.Contains(out, "font-src data:;") {
+		t.Error("the policy does not limit fonts to inline data")
+	}
+	if n := strings.Count(out, "src:url(data:font/woff2;base64,"); n != 2 {
+		t.Errorf("want Geist and Geist Mono inline, found %d inline fonts", n)
+	}
+	if strings.Contains(out, "fonts.googleapis") || strings.Contains(out, "fonts.gstatic") || strings.Contains(out, "@import") {
+		t.Error("the report would load fonts from the network")
+	}
+}

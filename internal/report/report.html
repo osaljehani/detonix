@@ -2,37 +2,51 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Detonix report {{.Manifest.RunID}}</title>
 <style>
+{{fontfaces}}
 :root {
-  --bg:#101113; --card:#191b1e; --ink:#f2f1eb; --dim:#acb0b8; --line:#32363d;
-  --accent:#ffcb72; --mark:#352b1d; --bad:#ff928b; --warn:#ffcb72; --ok:#85dbac;
-  --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+  /* Brand system tokens (brand-system/tokens.css), dark theme. */
+  --bg-page:#0f1115; --bg-surface:#171a20; --bg-surface-hover:#1d2128; --border:#272b33;
+  --text-main:#e6e6e3; --text-muted:#9aa0aa; --text-subtle:#646b76;
+  --accent:#d59a2b; --accent-hover:#e3ad42;
+  --status-critical:#c0533a; --status-ok:#5f8159;
+  --font-sans:"Geist",system-ui,-apple-system,sans-serif;
+  --font-mono:"Geist Mono",ui-monospace,"SF Mono",monospace;
+  --text-xs:.78rem; --text-sm:.875rem; --text-base:1rem; --text-lg:1.2rem; --text-xl:1.5rem; --text-2xl:2rem; --text-3xl:clamp(2.5rem,6vw,4rem);
+  --radius-sm:6px; --radius-md:8px; --radius-lg:12px;
+  --space-1:.5rem; --space-2:1rem; --space-3:1.5rem; --space-4:2rem; --space-6:3rem; --space-8:4rem;
+  --container:72rem; --prose:44rem;
+  --shadow-sm:0 1px 2px rgba(0,0,0,.25); --shadow-md:0 4px 16px rgba(0,0,0,.3);
+  --verdict-color:var(--text-muted);
 }
 * {box-sizing:border-box}
-body {margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 system-ui,sans-serif; overflow-wrap:anywhere}
-main {max-width:1220px; margin:auto; padding:0 24px 64px}
-header, .heading, .links {display:flex; gap:12px; align-items:baseline; flex-wrap:wrap}
-header {padding:24px 0 12px; justify-content:space-between}
+body {margin:0; background:var(--bg-page); color:var(--text-main); font:400 var(--text-base)/1.6 var(--font-sans); overflow-wrap:anywhere; -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility}
+main {max-width:var(--container); margin:auto; padding:0 var(--space-3) var(--space-8)}
+header, .heading, .links {display:flex; gap:var(--space-1) var(--space-2); align-items:baseline; flex-wrap:wrap}
+header {padding:var(--space-3) 0; justify-content:space-between}
 h1,h2,h3,p {margin:0}
-h1 {font-size:17px; letter-spacing:.13em; text-transform:uppercase}
-h1 span {color:var(--accent)}
-h2 {font-size:21px; letter-spacing:-.025em; margin:24px 0 10px}
-h3 {font-size:16px}
-p + p, h3 + p, .card .links {margin-top:8px}
-code, .mono, .rule, .sev, nav b {font:13px/1.55 var(--mono)}
-.rule, .cap, .none, dt, header code, .desc {color:var(--dim)}
-.cap,.desc {font-size:13px}
-a {color:var(--accent); text-underline-offset:3px; text-decoration-thickness:1px}
-a:hover {text-decoration-style:double}
-:focus-visible {outline:2px solid var(--accent); outline-offset:2px}
-nav {display:flex; gap:4px; flex-wrap:wrap; position:sticky; top:0; z-index:2; background:var(--bg); border-bottom:1px solid var(--line)}
-nav a {text-decoration:none; padding:12px 14px; font-weight:600; font-size:14px; color:var(--dim); border-bottom:2px solid transparent}
-nav a:hover {color:var(--ink)}
-nav b {font-size:12px; padding-left:4px}
+h1 {font-size:var(--text-base); font-weight:600; letter-spacing:-.01em; color:var(--text-muted)}
+h1 span {color:var(--text-main)}
+h2 {font-size:var(--text-2xl); font-weight:600; letter-spacing:-.02em; line-height:1.15; margin:var(--space-6) 0 var(--space-3)}
+.panel > h2:first-child {margin-top:var(--space-4)}
+h3 {font-size:var(--text-lg); font-weight:600; letter-spacing:-.01em; line-height:1.3}
+p + p, h3 + p, .card .links {margin-top:var(--space-1)}
+.card > p, .hero p, .cap, .desc {max-width:var(--prose)}
+code, .mono, .rule, .sev, nav b {font:400 var(--text-sm)/1.6 var(--font-mono)}
+.rule, .cap, .none, dt, header code, .desc {color:var(--text-muted)}
+.cap,.desc {font-size:var(--text-sm)}
+.label {font-size:var(--text-sm); font-weight:500; color:var(--accent)}
+a {color:var(--text-main); text-decoration-color:var(--text-subtle); text-underline-offset:3px; text-decoration-thickness:1px; transition:color 150ms ease, text-decoration-color 150ms ease}
+a:hover {color:var(--accent-hover); text-decoration-color:currentColor}
+:focus-visible {outline:2px solid var(--accent); outline-offset:2px; border-radius:2px}
+nav {display:flex; gap:var(--space-3); flex-wrap:wrap; position:sticky; top:0; z-index:2; background:var(--bg-page); border-bottom:1px solid var(--border)}
+nav a {text-decoration:none; padding:var(--space-2) 0; margin-bottom:-1px; font-weight:500; font-size:var(--text-sm); color:var(--text-muted); border-bottom:2px solid transparent; transition:color 150ms ease, border-color 150ms ease}
+nav a:hover {color:var(--text-main)}
+nav b {font-size:var(--text-xs); font-weight:400; padding-left:4px}
 [id] {scroll-margin-top:100px}
 .panel {padding-top:1px}
 @supports selector(:has(*)) {
@@ -49,35 +63,58 @@ nav b {font-size:12px; padding-left:4px}
     main:has(#source:target,#source :target) nav a[href="#source"] {color:var(--accent); border-color:currentColor}
   }
 }
-.card,.verdict {border:1px solid var(--line); border-radius:9px; padding:18px; background:var(--card); margin:12px 0}
-.verdict {margin-top:22px; border-left:4px solid var(--dim)}
-.verdict.bad {border-left-color:var(--bad)}
-.verdict.ok {border-left-color:var(--ok)}
-.verdict.warn {border-left-color:var(--warn)}
-.verdict strong {display:block; font-size:clamp(23px,4vw,32px); line-height:1.2; letter-spacing:-.03em}
-.verdict p {margin-top:8px}
-.bad strong,.sev.critical,.sev.high {color:var(--bad)}
-.warn strong,.sev.medium {color:var(--warn)}
-.ok strong {color:var(--ok)}
-.sev {font-weight:bold; text-transform:uppercase; font-size:12px}
-dl {display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 20px; margin:14px 0 0}
+.card {border:1px solid var(--border); border-radius:var(--radius-md); box-shadow:var(--shadow-sm); padding:var(--space-3); background:var(--bg-surface); margin:var(--space-3) 0}
+.card > :first-child {margin-top:0}
+/* The verdict is the report's hero: one large statement and a single soft glow, never a pattern. */
+.hero {position:relative; overflow:hidden; isolation:isolate; margin-top:var(--space-4); padding:var(--space-6) var(--space-4) var(--space-4); border:1px solid var(--border); border-radius:var(--radius-lg); background:var(--bg-surface); box-shadow:var(--shadow-md)}
+.hero::after {content:""; position:absolute; z-index:-1; top:-60%; right:-15%; width:65%; height:200%; background:radial-gradient(closest-side, color-mix(in srgb, var(--verdict-color) 16%, transparent), transparent); pointer-events:none}
+.hero strong {display:block; margin:var(--space-1) 0 var(--space-2); font-size:var(--text-3xl); font-weight:600; line-height:1.05; letter-spacing:-.035em; color:var(--verdict-color)}
+.hero p {font-size:var(--text-lg); line-height:1.5; color:var(--text-muted)}
+.hero p + p {margin-top:var(--space-1)}
+.hero .artifact {margin-top:var(--space-3); font:400 var(--text-sm)/1.6 var(--font-mono); color:var(--text-muted)}
+.bad {--verdict-color:var(--status-critical)}
+.warn {--verdict-color:var(--accent)}
+.ok {--verdict-color:var(--status-ok)}
+.metrics {display:grid; grid-template-columns:repeat(auto-fit,minmax(10rem,1fr)); gap:var(--space-3); margin:var(--space-3) 0 0}
+.metric {display:flex; flex-direction:column; gap:var(--space-1); padding:var(--space-3); border:1px solid var(--border); border-radius:var(--radius-md); background:var(--bg-surface); box-shadow:var(--shadow-sm); text-decoration:none; transition:border-color 160ms ease, transform 160ms ease}
+a.metric:hover {color:inherit; border-color:var(--text-subtle); transform:translateY(-2px)}
+.metric b {font:500 var(--text-2xl)/1 var(--font-mono); letter-spacing:-.02em; color:var(--accent)}
+.metric span {font-size:var(--text-sm); color:var(--text-muted)}
+.stack {display:grid; gap:var(--space-2)}
+.row {display:flex; gap:var(--space-1) var(--space-2); align-items:baseline; flex-wrap:wrap; padding:var(--space-2) var(--space-3); border:1px solid var(--border); border-radius:var(--radius-md); background:var(--bg-surface); box-shadow:var(--shadow-sm); text-decoration:none; transition:border-color 160ms ease, transform 160ms ease, background-color 160ms ease}
+.row:hover {color:var(--text-main); border-color:var(--text-subtle); background:var(--bg-surface-hover); transform:translateY(-2px)}
+.row .title {font-weight:500; flex:1 1 16rem}
+.sev.critical,.sev.high {color:var(--status-critical)}
+.sev.medium {color:var(--accent)}
+.sev {display:inline-block; font-weight:500; font-size:var(--text-xs); line-height:1.4; padding:1px 8px; border:1px solid currentColor; border-radius:var(--radius-sm); color:var(--text-muted)}
+dl {display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:baseline; gap:var(--space-2) var(--space-4); margin:0}
+dt {font-size:var(--text-sm)}
 dd {margin:0}
-ul {margin:8px 0; padding-left:20px}
-.summary {display:grid; grid-template-columns:1fr 1fr; gap:16px}
-.summary .card {margin:0}
+ul {margin:var(--space-2) 0 0; padding-left:20px}
+li::marker {color:var(--accent)}
+.summary {display:grid; grid-template-columns:1fr 1fr; gap:var(--space-3)}
+.summary > div {display:flex; flex-direction:column}
+.summary .card {flex:1; margin:0}
 .scroll {overflow:auto}
-table {width:100%; border-collapse:collapse; font-size:13px; margin:10px 0}
-th,td {text-align:left; vertical-align:top; border-bottom:1px solid var(--line); padding:10px 10px 10px 0}
-th {font-weight:500; color:var(--dim); white-space:nowrap}
+table {width:100%; border-collapse:collapse; font-size:var(--text-sm); margin:var(--space-2) 0}
+th,td {text-align:left; vertical-align:top; border-bottom:1px solid var(--border); padding:12px 16px 12px 0}
+th {font-weight:500; color:var(--text-muted); white-space:nowrap}
 td {min-width:6em}
 td.wide {min-width:12em}
+td.mono, td code {font-size:var(--text-xs)}
+td:first-child code {white-space:nowrap}
 tr:last-child td {border-bottom:0}
-tr:target, .line:target, .card:target {background:var(--mark); box-shadow:inset 3px 0 var(--accent)}
-tr:target td:first-child {padding-left:6px}
-.links {gap:6px 16px; font-size:13px; margin:10px 0}
+tbody tr {transition:background-color 150ms ease}
+tbody tr:hover {background:var(--bg-surface)}
+tr:target, .line:target, .card:target {background:var(--bg-surface-hover); box-shadow:inset 3px 0 var(--accent)}
+.card:target {border-color:var(--text-subtle); box-shadow:inset 3px 0 var(--accent), var(--shadow-sm)}
+tr:target td:first-child {padding-left:var(--space-1)}
+.links {gap:var(--space-1) var(--space-2); font-size:var(--text-sm); margin:var(--space-1) 0}
 @supports not selector(:has(*)) {fieldset {display:none!important}}
-fieldset {border:0; margin:12px 0; padding:0; display:flex; flex-wrap:wrap; gap:6px}
-label {cursor:pointer; font-size:13px; padding:5px 9px; border:1px solid var(--line); border-radius:6px}
+fieldset {border:0; margin:var(--space-3) 0 var(--space-2); padding:0; display:flex; flex-wrap:wrap; gap:var(--space-1)}
+legend {margin-bottom:var(--space-1)}
+label {cursor:pointer; font-size:var(--text-sm); font-weight:500; padding:6px 12px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--bg-surface); color:var(--text-muted); transition:color 150ms ease, border-color 150ms ease}
+label:hover {color:var(--text-main); border-color:var(--text-subtle)}
 label:has(:checked) {color:var(--accent); border-color:currentColor}
 input {accent-color:var(--accent); vertical-align:middle; margin:0 6px 2px 0}
 #events:has(#network:checked) tbody tr:not(.network,:target),
@@ -86,32 +123,50 @@ input {accent-color:var(--accent); vertical-align:middle; margin:0 6px 2px 0}
 #events:has(#agent:checked) tbody tr:not(.agent,:target),
 #events:has(#baseline:checked) tbody tr:not(.baseline,:target),
 #events:has(#cited:checked) tbody tr:not(.cited,:target) {display:none}
-pre {margin:14px -18px -18px; padding:12px 0; background:var(--bg); border-top:1px solid var(--line); white-space:pre-wrap; tab-size:4}
+pre {margin:var(--space-3) calc(-1 * var(--space-3)) calc(-1 * var(--space-3)); padding:var(--space-2) 0; background:var(--bg-page); border-top:1px solid var(--border); border-radius:0 0 var(--radius-md) var(--radius-md); white-space:pre-wrap; tab-size:4}
+pre code {font-size:var(--text-xs)}
 .line {display:grid; grid-template-columns:5em minmax(0,1fr); padding-right:10px}
-.line a {text-align:right; padding-right:16px; color:var(--dim); text-decoration:none; user-select:none}
+.line a {text-align:right; padding-right:var(--space-2); color:var(--text-subtle); text-decoration:none; user-select:none}
+.line a:hover {color:var(--text-muted)}
 .line bdi {direction:ltr}
+@media (prefers-reduced-motion:reduce) {
+  * {transition:none!important; scroll-behavior:auto!important}
+  .row:hover, a.metric:hover {transform:none}
+}
 @media screen and (max-width:800px) {
-  main {padding:0 12px 48px}
-  nav {gap:0}
-  nav a {font-size:13px; padding:8px 7px}
+  main {padding:0 var(--space-2) var(--space-6)}
+  nav {gap:0 var(--space-2)}
+  nav a {font-size:var(--text-xs); padding:var(--space-1) 0}
+  h2 {font-size:var(--text-xl); margin-top:var(--space-4)}
+  .hero {padding:var(--space-4) var(--space-3) var(--space-3)}
+  .hero p {font-size:var(--text-base)}
+  .metrics {grid-template-columns:1fr 1fr; gap:var(--space-2)}
+  .metric {padding:var(--space-2)}
+  .metric:last-child:nth-child(odd) {grid-column:1 / -1}
+  .metric b {font-size:var(--text-xl)}
   .summary {display:block}
   dl {display:block}
-  dt {font-size:12px; margin-top:8px}
+  dt {font-size:var(--text-xs); margin-top:var(--space-2)}
+  dt:first-child {margin-top:0}
   [id] {scroll-margin-top:130px}
-  .card,.verdict {padding:12px}
-  pre {margin:12px -12px -12px}
+  .card {padding:var(--space-2)}
+  .row {padding:var(--space-2)}
+  pre {margin:var(--space-2) calc(-1 * var(--space-2)) calc(-1 * var(--space-2))}
   .line {grid-template-columns:4em minmax(0,1fr)}
   #events table,#events tbody {display:block}
   #events thead {display:none}
-  #events tr {display:block; border-bottom:1px solid var(--line); padding:10px}
+  #events tr {display:block; border-bottom:1px solid var(--border); padding:10px}
   #events td {display:block; border:0; padding:2px 0; min-width:0}
   #events td br {display:none}
   #events td br + * {margin-left:8px}
 }
 @media print {
-  :root {--mark:white; --bg:white; --card:white; --ink:black; --dim:#444; --accent:#573607; --line:#bbb; --bad:#8a180c; --ok:#125634; --warn:#835000}
+  /* The brand's warm light theme, flattened to paper. */
+  :root {--bg-page:#fff; --bg-surface:#fff; --bg-surface-hover:#faf8f3; --border:#e2ddd2; --text-main:#1b1f26; --text-muted:#5c5f66; --text-subtle:#8a8276; --accent:#a8761d; --accent-hover:#936715; --shadow-sm:none; --shadow-md:none}
   nav,fieldset {display:none}
   main {padding:0}
+  .hero::after {display:none}
+  .hero {padding:var(--space-4)}
   .panel {display:block; break-before:page}
   #overview {break-before:auto}
   #events tbody tr {display:table-row!important}
@@ -134,11 +189,31 @@ pre {margin:14px -18px -18px; padding:12px 0; background:var(--bg); border-top:1
 </nav>
 
 <section class="panel" id="overview" aria-label="Overview">
-<section class="verdict {{.VerdictClass}}">
+<section class="hero {{.VerdictClass}}">
+<p class="label">Verdict</p>
 <strong>{{.Result.Verdict}}</strong>
 {{if .Clean}}<p>Nothing malicious was seen in {{.CoverageText}}{{if .Result.Coverage.Baseline}}, compared against a clean baseline{{end}}. This is not proof that the artifact is safe: it describes what happened in this run only.</p>{{end}}
 {{if not .Result.Coverage.Complete}}<p>The run did not finish everything that was planned, so absence of a finding means little.</p>{{end}}
 {{if .Note}}<p>{{.Note}}</p>{{end}}
+<p class="artifact">{{.Manifest.Artifact.Source}}</p>
+</section>
+<div class="metrics">
+<a class="metric" href="#findings"><b>{{len .Findings}}</b><span>Findings</span></a>
+<a class="metric" href="#events"><b>{{.Result.Coverage.Events}}</b><span>Events recorded</span></a>
+<div class="metric"><b>{{.Result.Coverage.ScenariosRun}}/{{.Result.Coverage.ScenariosPlanned}}</b><span>Scenarios run</span></div>
+<div class="metric"><b>{{.DurationText}}</b><span>Run time</span></div>
+<div class="metric"><b>{{.Spend}}</b><span>Inference spend</span></div>
+</div>
+
+<h2>Findings</h2>
+<div class="stack">
+{{range $i,$f := .Findings}}
+<a class="row" href="#finding-{{$i}}"><span class="sev {{.Severity}}">{{.Severity}}</span><span class="title">{{.Title}}</span><span class="rule">{{.RuleID}} · {{.Count}} matched</span></a>
+{{else}}<p class="none">No rule matched.</p>{{end}}
+</div>
+
+<h2>Run</h2>
+<section class="card">
 <dl>
 <dt>Artifact</dt><dd>{{.Manifest.Artifact.Source}} <span class="rule">· {{.Manifest.Artifact.Kind}}{{if .Manifest.Artifact.Commit}} @ {{.Manifest.Artifact.Commit}}{{end}}</span></dd>
 <dt>Artifact digest</dt><dd><code>{{.Manifest.Artifact.Digest}}</code></dd>
@@ -147,14 +222,6 @@ pre {margin:14px -18px -18px; padding:12px 0; background:var(--bg); border-top:1
 <dt>Inference</dt><dd>{{.Usage.Requests}} requests · {{.Usage.InputTokens}} tokens in · {{.Usage.OutputTokens}} tokens out · {{.Spend}}</dd>
 </dl>
 </section>
-
-
-<h2>Findings</h2>
-<div class="card">
-{{range $i,$f := .Findings}}
-<div class="links"><span class="sev {{.Severity}}">{{.Severity}}</span><a href="#finding-{{$i}}">{{.Title}}</a><span class="rule">{{.RuleID}} · {{.Count}} matched</span></div>
-{{else}}<p class="none">No rule matched.</p>{{end}}
-</div>
 <div class="summary">
 <div>
 <h2>Coverage</h2>

@@ -30,8 +30,18 @@ var installTransport sync.Once
 // keeps one transport per scheme for the whole process; every fetch in it comes from here.
 func useCountingTransport() {
 	installTransport.Do(func() {
-		client.InstallProtocol("https", githttp.NewClient(&http.Client{Transport: countingTransport{}}))
+		client.InstallProtocol("https", githttp.NewClient(&http.Client{Transport: countingTransport{}, CheckRedirect: sameHostOnly}))
 	})
+}
+
+// sameHostOnly refuses a redirect to another host. The server being fetched from is
+// untrusted, and a redirect is how it would point this machine's request at an address only
+// this machine can reach. A repository that has moved within its host still resolves.
+func sameHostOnly(req *http.Request, via []*http.Request) error {
+	if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+		return fmt.Errorf("the server redirected the fetch to another host (%s)", req.URL.Host)
+	}
+	return nil
 }
 
 type budgetKey struct{}

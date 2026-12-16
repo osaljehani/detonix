@@ -98,7 +98,10 @@ func New(cfg Config) (*Gateway, error) {
 			return nil, errors.New("infer: a live gateway needs an API key and an upstream")
 		}
 		if cfg.HTTPClient == nil {
-			cfg.HTTPClient = &http.Client{Timeout: 15 * time.Minute}
+			// The key goes to the configured provider and nowhere it points to: X-Api-Key is
+			// not a header net/http drops when a redirect leaves the host.
+			cfg.HTTPClient = &http.Client{Timeout: 15 * time.Minute,
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		}
 	} else {
 		cfg.HTTPClient, cfg.APIKey, cfg.Upstream = nil, "", ""

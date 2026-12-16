@@ -10,3 +10,10 @@ ExecStart=/usr/local/lib/detonix/detonix-netd
 KillMode=control-group
 Restart=no
 NoNewPrivileges=yes
+# The helper, and the jailer and Firecracker it starts, need root's network, mount and
+# cgroup powers, but none of the following.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK AF_PACKET
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077

@@ -315,6 +315,7 @@ ul{margin:6px 0;padding-left:20px}li{overflow-wrap:anywhere}
 {{if .Static.Findings}}<div class="scroll"><table><tr><th>Severity</th><th>Lead</th><th>Where</th><th>Text</th></tr>
 {{range .Static.Findings}}<tr><td><span class="sev {{.Severity}}">{{.Severity}}</span></td><td>{{.Title}}</td><td class="m">{{.File}}:{{.Line}}</td><td class="m">{{.Excerpt}}</td></tr>{{end}}
 </table></div>{{end}}
+{{if .Static.Truncated}}<p class="cap">The artifact produced more leads or addresses than a report holds; the lists here are cut short.</p>{{end}}
 {{if .Static.URLs}}<p class="cap">Addresses mentioned in the artifact (shown as text, never linked)</p><ul>{{range .Static.URLs}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
 </section>
 

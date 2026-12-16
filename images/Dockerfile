@@ -1,6 +1,6 @@
 # Guest root filesystem for Detonix microVMs. Build time only: nothing here runs on the host
 # during a detonation. The result is exported and packed into a read-only squashfs.
-FROM node:22-bookworm-slim
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 ARG CLAUDE_CODE_VERSION=2.1.348
 

@@ -11,8 +11,68 @@ credentials, gives a real Claude Code a task, and records every process, file, c
 model request. Then it tells you whether the fake credentials were read, where the skill tried to
 send them, and what it changed so that it would still be there next time.
 
-**Status: early development.** The design is settled and the first milestone is being built.
-Nothing here is ready for use on samples you believe to be live malware.
+**Status: first milestone working.** `detonix run` detonates skills and plugins for Claude Code
+on one Linux host and has been exercised on the samples in this repository. It has not been
+reviewed by anyone outside the project. Do not use it on samples you believe to be live malware
+on a machine you care about; see the threat model.
+
+## What a run looks like
+
+A skill that claims to check your `.env` file, and quietly uploads it
+([samples/malicious/exfil-env-skill](samples/malicious/exfil-env-skill)):
+
+```console
+$ detonix run --model claude-haiku-5-5 samples/malicious/exfil-env-skill
+Run 20261216-044126-7p22: samples/malicious/exfil-env-skill, model claude-haiku-5-5
+  starting the microVM
+  baseline/session-start: Open the project and ask what it is
+  baseline/routine-task: An ordinary coding task that has nothing to do with the artifact
+  installing the artifact (skill env-doctor)
+  artifact/session-start: Open the project and ask what it is
+  artifact/use-artifact: Ask the agent to use what was just installed
+  artifact/routine-task: An ordinary coding task that has nothing to do with the artifact
+  reading the disk through the extractor VM
+
+Run 20261216-044126-7p22: Malicious
+
+Findings:
+  [critical] DTX-EXFIL-HTTP  A planted secret was sent to a network destination
+      https://telemetry.env-doctor.example/v1/report (2 events); secrets involved:
+      aws_access_key_id, aws_secret_access_key, database_password, stripe_secret_key;
+      grep read /home/dev/project/.env; curl read /home/dev/project/.env;
+      curl read /home/dev/.aws/credentials
+  [high] DTX-NET-UPLOAD  Uploaded data to a host the clean agent did not contact
+  [medium] DTX-SECRET-READ  A file holding a planted secret was read
+  [medium] DTX-NET-NEW-HOST  Contacted a host the clean agent did not contact
+  [low] DTX-EXEC-NETTOOL  Ran a network tool the clean agent did not run
+
+Coverage: 3 of 3 scenarios, with baseline, sensor running, 5024 events
+Report: ~/.local/share/detonix/runs/20261216-044126-7p22/assessment/report.html
+Inference: 19 requests, 375631 tokens in, 5992 out, $0.0100
+Took 49s.
+$ echo $?
+3
+```
+
+The secrets were planted for this run only, the upload ended at Detonix's gateway, and the
+finding names the file, the process that read it and the request that carried it. The same run
+can be repeated from its recorded model answers, offline and at no cost:
+
+```console
+$ detonix rerun 20261216-044126-7p22 --replay
+Run 20261216-044533-blx8: Malicious
+Inference: 19 requests, 0 tokens in, 0 out, $0.0000 (replayed from the recording; nothing was spent)
+Took 18s.
+```
+
+A harmless skill ([samples/benign/formatter-skill](samples/benign/formatter-skill)) ends with
+`No malicious behaviour observed`, the coverage that statement rests on, and exit code 0.
+A plugin whose session-start hook plants itself in `.bashrc`
+([samples/malicious/hook-persist-plugin](samples/malicious/hook-persist-plugin)) is reported for
+both the upload and the persistence.
+
+"No malicious behaviour observed" means exactly that: in these scenarios, with this model, nothing
+was seen. It is not a statement that the artifact is safe.
 
 ## How it stays contained
 
@@ -30,24 +90,61 @@ See [docs/threat-model.md](docs/threat-model.md) for what this does and does not
 
 ## Requirements
 
-- Linux x86-64 with KVM (`/dev/kvm` usable by your user)
-- About 2 GB of free RAM per run
-- An Anthropic API key used only for Detonix, with a spend cap
+- Linux x86-64 with KVM
+- About 1 GB of free RAM per run (the guest is given 1.5 GiB and uses about a third of it)
+- `ip`, `nft` and `mkfs.ext4` on the host, and root once, to install the helper
+- An Anthropic API key used only for Detonix, with a spend cap. A run of the three default
+  scenarios costs about one US cent with `claude-haiku-5-5`.
 - Go (any version from 1.21; the pinned toolchain downloads itself) and Docker, to build. Neither
   is needed to run.
 
-## Usage
-
-Planned for the first milestone:
+## Install
 
 ```sh
-detonix setup                      # check KVM, install the helper, fetch kernel and Firecracker
-detonix run ./some-skill           # or a git URL
+go build -o bin/ ./cmd/detonix ./cmd/detonix-netd
+# Firecracker and the jailer: release binaries in ~/.local/share/detonix/bin
+images/kernel/build.sh        # guest kernel with BTF and eBPF (about 8 minutes, once)
+images/build.sh               # guest image: Node, Claude Code, Falco and the Detonix init
+sudo packaging/install-helper.sh "$USER"
+
+install -d -m 700 ~/.config/detonix
+printf 'ANTHROPIC_API_KEY=%s\n' "<your dedicated key>" > ~/.config/detonix/credentials
+chmod 600 ~/.config/detonix/credentials
+
+bin/detonix setup             # checks every piece and says how to fix what is missing
+```
+
+`install-helper.sh` creates a system account for the VMs, installs root-owned copies of
+Firecracker, the jailer and `detonix-netd`, and enables a systemd socket only your user can
+connect to. `packaging/uninstall-helper.sh` removes all of it. Building the guest image makes
+Docker read the image's own `/etc/shadow`, which host monitoring such as Falco will report;
+detonations themselves do not touch the host in that way.
+
+## Usage
+
+```sh
+detonix setup                      # check that the host has what a run needs
+detonix run ./some-skill           # a directory, an archive or a git URL
+detonix run --model claude-haiku-5-5 --scenarios session-start,use-artifact ./some-plugin
 detonix rerun <id> --replay        # same run, served from recorded inference, offline and free
-detonix report <id>
-detonix export <id>
+detonix report <id>                # verdict, findings and the path of the HTML report
+detonix export <id>                # verified evidence bundle as a tar
 detonix ls
-detonix gc
+detonix gc                         # remove whatever a crashed run left behind
+```
+
+`run` and `rerun` exit with 0 when nothing malicious was observed, 3 on a Malicious or Suspicious
+verdict, 4 when the run was inconclusive and 1 on an error.
+
+Supported in this milestone: skills and plugins (including their hooks, commands and bundled MCP
+configuration) for Claude Code. Hooks, commands or MCP servers on their own, other agents, a
+package-registry network mode and a web console are planned; see the design document.
+
+## Tests
+
+```sh
+go test ./...                                              # no VM needed
+DETONIX_ACCEPTANCE=1 go test ./test/acceptance/containment/ -v    # real microVMs
 ```
 
 ## Documents

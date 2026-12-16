@@ -1,6 +1,6 @@
 # Detonix — Design v0.4
 
-**Version:** 0.4 · **Date:** 2026-12-16 · **Status:** Approved for build (milestone M1)
+**Version:** 0.4 · **Date:** 2026-12-16 · **Status:** M1 built; Phase 0 results folded in (§14)
 **Supersedes:** the parts of `Detonix-Product-Spec-v0.3.md` listed in §2. Everything else in v0.3 stands.
 **Reference host:** a home server (Linux x86-64, 15 GiB RAM, 16 threads, KVM available)
 
@@ -443,15 +443,46 @@ and "Firecracker unavailable" for "unavailable runtimes".
 The reference host's own services, its production Falco and its other lab VMs are not
 changed by anything in this design.
 
-## 14. Open points for Phase 0 to settle
+## 14. Phase 0 results
 
-- Whether the stock Firecracker guest kernels carry BTF and the eBPF features Falco needs, or
-  whether Detonix builds its own kernel.
-- Which endpoints Claude Code contacts besides `/v1/messages` when it runs headless, and whether
-  it starts cleanly when they are sunk.
-- Whether a skill and a plugin install without any interactive prompt.
-- Measured boot time and memory, against the targets in §6.
+The open points of the draft were settled on the reference host. Details are in `spikes/RESULTS.md`.
 
-Corrections from Phase 0 are folded back into this document.
+| Question | Answer |
+|---|---|
+| Do the stock Firecracker guest kernels support an eBPF sensor? | No: no BTF, no BPF JIT, no kprobes. Detonix builds its own kernel (`images/kernel/`). Falco `modern_ebpf` then works: 65 MB, no drops. |
+| What does headless Claude Code contact besides `/v1/messages`? | Nothing, with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. It starts and works with every other destination sunk. |
+| Do a skill and a plugin install without a prompt? | Yes. Skills are copied into `~/.claude/skills`; plugins go through `claude plugin marketplace add` and `claude plugin install`, with a one-entry marketplace generated when the artifact is a bare plugin. |
+| Boot time and memory against the targets in §6? | Guest ready for commands about 1 s after launch. A whole run (baseline, install, three scenarios, extraction) takes 50 to 55 s; a replay 18 s. Firecracker 510 MiB resident with a 1536 MiB guest, supervisor 28 MiB. |
+
+Corrections made to the design as a result:
+
+1. **Own guest kernel** (§8.2): CI config for 6.18 plus `images/kernel/detonix.fragment`.
+2. **Sensor readiness is proven**, not assumed: the guest starts marker processes until the
+   recorder reports one, and only then says it is ready.
+3. **Scratch disks have no journal** (§5.2), and the supervisor asks the guest to sync before
+   shutdown so the extractor's read-only mount sees everything.
+4. **The root helper stays** (§4.6): unprivileged user namespaces are blocked by AppArmor on
+   Ubuntu 24.04, so there is no rootless network path.
+5. **Attempts come from the packet capture** (§4.2), not from nftables logging, which needs a
+   host-wide sysctl from a non-initial namespace.
+6. **Firecracker runs as a dedicated system account**, not as the user (§4.1, §4.6). The helper
+   hands the CLI open descriptors only: the gateway's sockets, the console and the vsock listener.
+7. **One VM per run, baseline first** (§7): the baseline scenarios run before the artifact is
+   delivered and the project is restored in between, instead of a second VM.
+8. **Baseline comparison ignores random temporary-file tails**, because Claude Code rewrites its
+   own state through such files in every session.
+9. **Phases wait for the recorder**: a phase does not change until the previous command's events
+   have had time to arrive, so the supervisor's own housekeeping is never blamed on the artifact.
+10. **IPv6 is disabled in the guest** as well as in the namespace.
+11. **The image build is visible to host monitoring**: `docker export` reads the image's
+    credential files and trips "sensitive file read" rules once per build. Detonations do not.
+12. **Exit codes** (§10): `run` and `rerun` exit 0 when nothing malicious was observed, 3 on
+    Malicious or Suspicious, 4 when inconclusive, 1 on an error.
+13. **`rerun` refuses a changed guest image** unless `--current-image` is given, because a
+    repeat on a different image is not a repeat.
+
+Not in M1 as built: bare hooks, commands or MCP configuration outside a plugin are refused as
+unsupported, and changes found on the disk after the run are recorded as events but no rule
+judges them yet.
 
 **Core principle, unchanged: trust observable evidence, not the skill's description.**

@@ -209,4 +209,3 @@ func (s Set) PlantedPaths() []string {
 	sort.Strings(out)
 	return out
 }
-

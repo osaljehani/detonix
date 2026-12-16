@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	maxBlob  = 512 << 20
+	maxBlob  = 1536 << 20 // the largest artifact intake accepts, with room; streamed, never held
 	caPath   = "/usr/local/share/ca-certificates/corp-root-ca.crt"
 	caBundle = "/etc/ssl/certs/ca-certificates.crt"
 	falcoDir = "/dtx/falco"

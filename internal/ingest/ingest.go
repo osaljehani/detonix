@@ -33,11 +33,14 @@ const (
 	KindGit       = "git"
 )
 
-// Limits bounds what intake accepts. Artifacts are skills and plugins, not datasets.
+// Limits bounds what intake accepts. Artifacts are skills and plugins, and also whole agent
+// harnesses and AI tools, so the limits fit the largest such repositories measured (see
+// measuredRepositories in the tests: up to 15k files, 716 MiB, a 31 MiB file) with room to
+// grow, while still refusing datasets and model weights.
 var Limits = evidence.TarLimits{
-	MaxEntries:    20_000,
-	MaxTotalBytes: 256 << 20,
-	MaxFileBytes:  32 << 20,
+	MaxEntries:    50_000,
+	MaxTotalBytes: 1 << 30,
+	MaxFileBytes:  64 << 20,
 	MaxNameBytes:  1024,
 }
 
@@ -56,6 +59,17 @@ type member struct {
 	exec    bool
 	link    string
 	content []byte
+	// A member read only when the tar is written, so that its content is never all held in
+	// memory at once: size bytes from open. Used for git blobs, which sit in the clone.
+	size int64
+	open func() (io.ReadCloser, error)
+}
+
+func (m *member) contentSize() int64 {
+	if m.open != nil {
+		return m.size
+	}
+	return int64(len(m.content))
 }
 
 // builder collects members and writes them out in one canonical form, so that the same files
@@ -90,7 +104,7 @@ func (b *builder) add(name string, m *member) error {
 	if _, dup := b.members[clean]; !dup && len(b.members) >= Limits.MaxEntries {
 		return fmt.Errorf("%w: more than %d entries", evidence.ErrLimit, Limits.MaxEntries)
 	}
-	b.total += int64(len(m.content))
+	b.total += m.contentSize()
 	if b.total > Limits.MaxTotalBytes {
 		return fmt.Errorf("%w: more than %d bytes of content", evidence.ErrLimit, Limits.MaxTotalBytes)
 	}
@@ -115,14 +129,47 @@ func readLimited(r io.Reader, name string) ([]byte, error) {
 	return data, nil
 }
 
+// finish streams the canonical tar to w, hashing it and listing it as it goes, so the
+// artifact is never held in memory whole.
 func (b *builder) finish(w io.Writer, art Artifact) (Artifact, error) {
+	type listing struct {
+		files []evidence.TarEntry
+		err   error
+	}
+	pr, pw := io.Pipe()
+	listed := make(chan listing, 1)
+	go func() {
+		files, err := evidence.ListTar(pr, evidence.DefaultTarLimits)
+		if err != nil {
+			pr.CloseWithError(err)
+		} else {
+			_, _ = io.Copy(io.Discard, pr) // the tar's end padding
+		}
+		listed <- listing{files, err}
+	}()
+	h := sha256.New()
+	err := b.writeTar(io.MultiWriter(w, h, pw))
+	pw.CloseWithError(err)
+	l := <-listed
+	if err != nil {
+		return Artifact{}, err
+	}
+	if l.err != nil {
+		return Artifact{}, l.err
+	}
+	art.Digest = "sha256:" + hex.EncodeToString(h.Sum(nil))
+	art.Notes = b.notes
+	art.Files = l.files
+	return art, nil
+}
+
+func (b *builder) writeTar(out io.Writer) error {
 	names := make([]string, 0, len(b.members))
 	for n := range b.members {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
+	tw := tar.NewWriter(out)
 	for _, n := range names {
 		m := b.members[n]
 		h := &tar.Header{Name: n, ModTime: time.Unix(0, 0), Format: tar.FormatPAX}
@@ -132,33 +179,39 @@ func (b *builder) finish(w io.Writer, art Artifact) (Artifact, error) {
 		case evidence.TypeSymlink:
 			h.Typeflag, h.Mode, h.Linkname = tar.TypeSymlink, 0o777, m.link
 		default:
-			h.Typeflag, h.Mode, h.Size = tar.TypeReg, 0o644, int64(len(m.content))
+			h.Typeflag, h.Mode, h.Size = tar.TypeReg, 0o644, m.contentSize()
 			if m.exec {
 				h.Mode = 0o755
 			}
 		}
 		if err := tw.WriteHeader(h); err != nil {
-			return Artifact{}, err
+			return err
 		}
-		if _, err := tw.Write(m.content); err != nil {
-			return Artifact{}, err
+		if err := m.writeContent(tw, n); err != nil {
+			return err
 		}
 	}
-	if err := tw.Close(); err != nil {
-		return Artifact{}, err
+	return tw.Close()
+}
+
+func (m *member) writeContent(w io.Writer, name string) error {
+	if m.open == nil {
+		_, err := w.Write(m.content)
+		return err
 	}
-	sum := sha256.Sum256(buf.Bytes())
-	art.Digest = "sha256:" + hex.EncodeToString(sum[:])
-	art.Notes = b.notes
-	files, err := evidence.ListTar(bytes.NewReader(buf.Bytes()), evidence.DefaultTarLimits)
+	r, err := m.open()
 	if err != nil {
-		return Artifact{}, err
+		return fmt.Errorf("read %q: %w", name, err)
 	}
-	art.Files = files
-	if _, err := w.Write(buf.Bytes()); err != nil {
-		return Artifact{}, err
+	defer r.Close()
+	n, err := io.Copy(w, io.LimitReader(r, m.size))
+	if err != nil {
+		return fmt.Errorf("read %q: %w", name, err)
 	}
-	return art, nil
+	if n != m.size {
+		return fmt.Errorf("read %q: %d bytes, expected %d", name, n, m.size)
+	}
+	return nil
 }
 
 // FromDir takes in a local directory. Symbolic links are recorded with their target text and

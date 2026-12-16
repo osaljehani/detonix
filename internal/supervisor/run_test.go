@@ -267,6 +267,21 @@ func TestFailsClosedWhenTheNetworkCannotBeCreated(t *testing.T) {
 	}
 }
 
+func TestArtifactTooLargeForTheScratchDiskIsRefusedBeforeAnythingStarts(t *testing.T) {
+	fx := newFixture(t)
+	fx.cfg.Manifest.Policy.Guest.ScratchMiB = 1024
+	if err := os.Truncate(fx.cfg.ArtifactTar, 600<<20); err != nil { // sparse: costs no disk
+		t.Fatal(err)
+	}
+	_, err := Run(context.Background(), fx.cfg)
+	if err == nil || !strings.Contains(err.Error(), "scratch_mib") {
+		t.Fatalf("err = %v, want one that says to raise guest.scratch_mib", err)
+	}
+	if len(fx.backend.Launched) != 0 {
+		t.Fatal("a VM was started for an artifact that cannot fit on its disk")
+	}
+}
+
 func TestGuestThatNeverConnectsAbortsTheRunAndCleansUp(t *testing.T) {
 	fx := newFixture(t)
 	fx.backend.Silent = true

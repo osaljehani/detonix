@@ -142,9 +142,16 @@ and device nodes are recorded but never created, sizes and counts are bounded.
 ### 4.4 No host `git` on hostile repositories
 
 A repository can carry hooks, filters, submodule URLs and configuration that make `git` execute
-things. Ingestion uses the pure-Go `go-git` library to fetch one commit into memory-backed storage
-and writes the tree straight to a tar. Nothing is checked out on the host filesystem and no
-submodules are followed. The tar goes to the guest over vsock.
+things. Ingestion uses the pure-Go `go-git` library to fetch one commit into a private temporary
+directory and writes the tree straight to a tar. Nothing is checked out on the host filesystem and
+no submodules are followed. The tar goes to the guest over vsock.
+
+Intake is sized for whole agent harnesses and AI tools as well as skills and plugins: 50,000
+entries, 1 GiB of content, 64 MiB a file, 1 GiB on the wire and ten minutes. The largest such
+repositories measured in December 2026 (AutoGPT, llama_index, continue, codex) fit with a third to
+spare. A hostile server cannot get past those limits by streaming without end, or by sending a
+small pack that inflates to a large one. Every byte received is counted, and each object's declared
+size (for a delta, the size it rebuilds) is checked before `go-git` parses the pack.
 
 ### 4.5 A kill switch that does not need the guest
 

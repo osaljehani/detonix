@@ -492,7 +492,10 @@ func (g *guest) sendTar(ctx context.Context, name, dest string, data io.Reader, 
 	return err
 }
 
+// acceptOne accepts a single connection on the listening socket f and consumes f: when it
+// returns, nothing listens on that socket any more.
 func acceptOne(f *os.File, d time.Duration) (net.Conn, error) {
+	defer f.Close()
 	l, err := net.FileListener(f)
 	if err != nil {
 		return nil, err

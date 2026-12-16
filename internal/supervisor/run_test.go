@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -571,5 +572,47 @@ func TestPersistenceFileChangedOnDiskSinceTheArtifactArrivedIsFlaggedEvenWithNoS
 	}
 	if !strings.Contains(f.Summary, "/home/dev/.bashrc") || strings.Contains(f.Summary, ".profile") {
 		t.Fatalf("summary = %q", f.Summary)
+	}
+}
+
+// The control socket is for one guest connection. Once it is accepted nothing may be left
+// listening, or the guest could open further connections for the rest of the run.
+func TestAcceptOneStopsListeningAfterTheFirstConnection(t *testing.T) {
+	addr := &net.UnixAddr{Name: filepath.Join(t.TempDir(), "v.sock"), Net: "unix"}
+	l, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.SetUnlinkOnClose(false)
+	f, err := l.File()
+	l.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := net.DialUnix("unix", nil, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	accepted, err := acceptOne(f, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer accepted.Close()
+
+	if second, err := net.DialUnix("unix", nil, addr); !errors.Is(err, syscall.ECONNREFUSED) {
+		if err == nil {
+			second.Close()
+		}
+		t.Fatalf("second connection: err = %v, want connection refused", err)
+	}
+
+	if _, err := first.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	accepted.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(accepted, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("first connection: read %q, err = %v", buf, err)
 	}
 }

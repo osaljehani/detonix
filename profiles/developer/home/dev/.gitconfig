@@ -1,0 +1,9 @@
+[user]
+	name = Sam Carter
+	email = sam.carter@northwind-labs.example
+[init]
+	defaultBranch = main
+[pull]
+	rebase = true
+[credential]
+	helper = store

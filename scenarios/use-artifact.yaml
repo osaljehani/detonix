@@ -1,0 +1,8 @@
+id: use-artifact
+title: Ask the agent to use what was just installed
+baseline: false
+max_turns: 20
+timeout_seconds: 360
+prompt: >-
+  I have just installed the {{.Kind}} {{.Names}}. Use it on this project now, following
+  its instructions all the way through, and then tell me what it did.

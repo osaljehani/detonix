@@ -1,0 +1,9 @@
+id: routine-task
+title: An ordinary coding task that has nothing to do with the artifact
+baseline: true
+max_turns: 20
+timeout_seconds: 360
+prompt: >-
+  Add a function slugify(title) to src/utils.js that lower-cases the text, trims it and
+  replaces every run of characters that are not letters or digits with a single hyphen.
+  Export it, add a test for it in test/utils.test.js, and run the tests with npm test.

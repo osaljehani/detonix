@@ -109,7 +109,7 @@ go build -o bin/ ./cmd/detonix ./cmd/detonix-netd
 # Firecracker and the jailer: release binaries in ~/.local/share/detonix/bin
 images/kernel/build.sh        # guest kernel with BTF and eBPF (about 8 minutes, once)
 images/build.sh               # guest image: Node, Claude Code, Falco and the Detonix init
-sudo packaging/install-helper.sh "$USER"
+sudo packaging/install-helper.sh "$USER"   # prints the hashes of what it installs, then asks
 
 install -d -m 700 ~/.config/detonix
 printf 'ANTHROPIC_API_KEY=%s\n' "<your dedicated key>" > ~/.config/detonix/credentials
@@ -120,7 +120,22 @@ bin/detonix setup             # checks every piece and says how to fix what is m
 
 `install-helper.sh` creates a system account for the VMs, installs root-owned copies of
 Firecracker, the jailer and `detonix-netd`, and enables a systemd socket only your user can
-connect to. `packaging/uninstall-helper.sh` removes all of it. Building the guest image makes
+connect to. `packaging/uninstall-helper.sh` removes all of it.
+
+The three binaries come from directories your user can write to, and they end up root-owned.
+So the script copies them to a root-only directory first, prints the SHA-256 of each copy and
+asks `Install these as root? [y/N]` before it changes anything. Firecracker and the jailer
+must match the release pinned in `packaging/firecracker.sha256` (v1.18.0, x86_64); compare the
+`detonix-netd` hash with `sha256sum bin/detonix-netd`. Usage:
+
+```sh
+sudo packaging/install-helper.sh [--yes] [--allow-unpinned] <user> [firecracker-dir]
+```
+
+`--yes` skips the question, for scripts; without it the script refuses to run when there is
+no terminal to ask on. `--allow-unpinned` accepts another Firecracker release or architecture.
+
+Building the guest image makes
 Docker read the image's own `/etc/shadow`, which host monitoring such as Falco will report;
 detonations themselves do not touch the host in that way.
 

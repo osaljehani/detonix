@@ -153,15 +153,32 @@ func (l *EventLog) Close() error {
 	return l.f.Close()
 }
 
-// ReadEventLog reads a log and verifies its chain: sequence numbers are contiguous, each
-// record's hash matches its content, and each record points at the one before it.
+// ReadEventLog reads a whole log into memory and verifies its chain. It is for small logs
+// and tests: a run at the event limit takes hundreds of MiB this way. Use ScanEventLog to go
+// through a run's log.
 func ReadEventLog(path string) ([]Event, error) {
-	f, err := os.Open(path)
-	if err != nil {
+	var out []Event
+	if _, err := ScanEventLog(path, func(e Event) error {
+		out = append(out, e)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+// ScanEventLog reads a log record by record and verifies its chain: sequence numbers are
+// contiguous, each record's hash matches its content, and each record points at the one
+// before it. It calls fn with each record once that record has been verified, holds only one
+// record at a time, and stops at the first error, its own or fn's. It returns the number of
+// records read.
+func ScanEventLog(path string, fn func(Event) error) (int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
 	defer f.Close()
-	var out []Event
+	var n int64
 	prev := ""
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
@@ -171,28 +188,28 @@ func ReadEventLog(path string) ([]Event, error) {
 		}
 		var e Event
 		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			return nil, fmt.Errorf("event log: record %d: %w", len(out)+1, err)
+			return n, fmt.Errorf("event log: record %d: %w", n+1, err)
 		}
-		if e.Seq != int64(len(out)+1) {
-			return nil, fmt.Errorf("event log: record %d has sequence %d (a record was removed or reordered)", len(out)+1, e.Seq)
+		if e.Seq != n+1 {
+			return n, fmt.Errorf("event log: record %d has sequence %d (a record was removed or reordered)", n+1, e.Seq)
 		}
 		if e.Prev != prev {
-			return nil, fmt.Errorf("event log: record %d does not chain to the record before it", e.Seq)
+			return n, fmt.Errorf("event log: record %d does not chain to the record before it", e.Seq)
 		}
 		want, err := e.digest()
 		if err != nil {
-			return nil, err
+			return n, err
 		}
 		if e.Hash != want {
-			return nil, fmt.Errorf("event log: record %d was modified (hash mismatch)", e.Seq)
+			return n, fmt.Errorf("event log: record %d was modified (hash mismatch)", e.Seq)
 		}
 		prev = e.Hash
-		out = append(out, e)
+		n++
+		if err := fn(e); err != nil {
+			return n, err
+		}
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return n, sc.Err()
 }
 
 var errNotRegular = errors.New("not a regular file")

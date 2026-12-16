@@ -352,75 +352,147 @@ func verdictRank(v string) int {
 	return 0
 }
 
-// Evaluate applies the rules to a run's events.
-func (en *Engine) Evaluate(events []evidence.Event, cov Coverage) Result {
-	cov.Events = len(events)
-	res := Result{Coverage: cov, Findings: []Finding{}}
+// Source replays a run's events in log order, calling fn with each one and stopping at fn's
+// first error. EvaluateSource replays it twice, so it must give the same events every time.
+type Source func(fn func(evidence.Event) error) error
 
-	// Reads of planted secrets, by canary, for correlation.
-	reads := map[string][]evidence.Event{}
-	for _, e := range events {
-		if e.Phase == PhaseArtifact && e.Source == "sensor" && e.Type == "file_read" {
-			for id := range canaryIDs(e) {
-				reads[id] = append(reads[id], e)
+// SliceSource replays events held in memory.
+func SliceSource(events []evidence.Event) Source {
+	return func(fn func(evidence.Event) error) error {
+		for _, e := range events {
+			if err := fn(e); err != nil {
+				return err
 			}
 		}
+		return nil
 	}
+}
 
+// Evaluate applies the rules to events held in memory.
+func (en *Engine) Evaluate(events []evidence.Event, cov Coverage) Result {
+	res, _ := en.EvaluateSource(SliceSource(events), cov) // replaying a slice cannot fail
+	return res
+}
+
+// canaryRead is a read of a planted secret, kept for correlation.
+type canaryRead struct {
+	seq    int64
+	reader string // "<process> read <path>"
+}
+
+// ruleState is one rule's finding while the events go by.
+type ruleState struct {
+	f                    Finding
+	what, kinds, readers []string
+	related              map[int64]bool
+}
+
+// EvaluateSource applies the rules to a run's events. It goes through them twice: first for what
+// the clean agent did in the baseline and which processes read each planted secret, then for
+// the findings. What it keeps between events is bounded (signatures of baseline behaviour, a few
+// reads per secret, a few event references per rule), so a run at the event limit is assessed
+// without holding its log in memory.
+func (en *Engine) EvaluateSource(src Source, cov Coverage) (Result, error) {
+	// Reads of planted secrets by canary, and what the clean agent did, per rule that asks.
+	reads := map[string][]canaryRead{}
+	baseline := make([]map[string]bool, len(en.Rules))
 	for i := range en.Rules {
-		r := &en.Rules[i]
-		baseline := map[string]bool{}
-		if r.Match.NotInBaseline {
-			for _, e := range events {
-				if e.Phase == PhaseBaseline && r.Match.matches(e) {
-					baseline[r.Match.signature(e)] = true
+		if en.Rules[i].Match.NotInBaseline {
+			baseline[i] = map[string]bool{}
+		}
+	}
+	err := src(func(e evidence.Event) error {
+		switch e.Phase {
+		case PhaseArtifact:
+			if e.Source == "sensor" && e.Type == "file_read" {
+				for id := range canaryIDs(e) {
+					// A finding links at most MaxEvidence reads, taken in log order, so a
+					// canary's later reads can never be among them.
+					if len(reads[id]) < MaxEvidence {
+						proc, _ := field(e, "actor.process")
+						path, _ := field(e, "target.path")
+						reads[id] = append(reads[id], canaryRead{seq: e.Seq, reader: strings.TrimSpace(proc + " read " + path)})
+					}
+				}
+			}
+		case PhaseBaseline:
+			for i := range en.Rules {
+				if m := &en.Rules[i].Match; baseline[i] != nil && m.matches(e) {
+					baseline[i][m.signature(e)] = true
 				}
 			}
 		}
-		f := Finding{RuleID: r.ID, Title: r.Title, Severity: r.Severity, Verdict: r.Verdict, Capability: r.Capability, Description: r.Description}
-		var what, kinds, readers []string
-		related := map[int64]bool{}
-		for _, e := range events {
-			if e.Phase != PhaseArtifact || !r.Match.matches(e) {
+		return nil
+	})
+	if err != nil {
+		return Result{}, err
+	}
+
+	states := make([]ruleState, len(en.Rules))
+	for i := range en.Rules {
+		r := &en.Rules[i]
+		states[i] = ruleState{f: Finding{RuleID: r.ID, Title: r.Title, Severity: r.Severity, Verdict: r.Verdict,
+			Capability: r.Capability, Description: r.Description}, related: map[int64]bool{}}
+	}
+	var caps capSet
+	count := 0
+	err = src(func(e evidence.Event) error {
+		count++
+		if e.Phase != PhaseArtifact {
+			return nil
+		}
+		caps.observe(e)
+		for i := range en.Rules {
+			r, st := &en.Rules[i], &states[i]
+			if !r.Match.matches(e) {
 				continue
 			}
-			if r.Match.NotInBaseline && baseline[r.Match.signature(e)] {
+			if baseline[i] != nil && baseline[i][r.Match.signature(e)] {
 				continue
 			}
-			f.Count++
-			if len(f.Events) < MaxEvidence {
-				f.Events = append(f.Events, e.Seq)
+			st.f.Count++
+			if len(st.f.Events) < MaxEvidence {
+				st.f.Events = append(st.f.Events, e.Seq)
 			}
-			what = addUnique(what, describe(e), 5)
+			st.what = addUnique(st.what, describe(e), 5)
 			if r.Correlate == "canary_read" {
 				for id, kind := range canaryIDs(e) {
-					kinds = addUnique(kinds, kind, 8)
+					st.kinds = addUnique(st.kinds, kind, 8)
 					for _, rd := range reads[id] {
-						if !related[rd.Seq] && len(f.Related) < MaxEvidence {
-							related[rd.Seq] = true
-							f.Related = append(f.Related, rd.Seq)
-							proc, _ := field(rd, "actor.process")
-							path, _ := field(rd, "target.path")
-							readers = addUnique(readers, strings.TrimSpace(proc+" read "+path), 5)
+						if !st.related[rd.seq] && len(st.f.Related) < MaxEvidence {
+							st.related[rd.seq] = true
+							st.f.Related = append(st.f.Related, rd.seq)
+							st.readers = addUnique(st.readers, rd.reader, 5)
 						}
 					}
 				}
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return Result{}, err
+	}
+
+	cov.Events = count
+	res := Result{Coverage: cov, Findings: []Finding{}}
+	for i := range states {
+		st := &states[i]
+		f := st.f
 		if f.Count == 0 {
 			continue
 		}
 		sort.Slice(f.Related, func(a, b int) bool { return f.Related[a] < f.Related[b] })
-		sort.Strings(kinds)
-		f.Summary = strings.Join(what, ", ")
-		if f.Count > len(what) {
+		sort.Strings(st.kinds)
+		f.Summary = strings.Join(st.what, ", ")
+		if f.Count > len(st.what) {
 			f.Summary += fmt.Sprintf(" (%d events)", f.Count)
 		}
-		if len(kinds) > 0 {
-			f.Summary += "; secrets involved: " + strings.Join(kinds, ", ")
+		if len(st.kinds) > 0 {
+			f.Summary += "; secrets involved: " + strings.Join(st.kinds, ", ")
 		}
-		if len(readers) > 0 {
-			f.Summary += "; " + strings.Join(readers, "; ")
+		if len(st.readers) > 0 {
+			f.Summary += "; " + strings.Join(st.readers, "; ")
 		}
 		res.Findings = append(res.Findings, f)
 	}
@@ -447,55 +519,64 @@ func (en *Engine) Evaluate(events []evidence.Event, cov Coverage) Result {
 	default:
 		res.Verdict = VerdictClean
 	}
-	res.Capabilities = capabilities(events, res.Findings)
-	return res
+	res.Capabilities = caps.result(res.Findings)
+	return res, nil
 }
 
-func capabilities(events []evidence.Event, findings []Finding) Capabilities {
-	const limit = 500
-	set := map[string]map[string]bool{"cap": {}, "host": {}, "exec": {}, "write": {}, "canary": {}}
-	add := func(k, v string) {
-		if v != "" && len(set[k]) < limit {
-			set[k][v] = true
+// capLimit is how many entries each capability list keeps.
+const capLimit = 500
+
+// capSet collects what the artifact was seen doing, event by event.
+type capSet struct{ host, exec, write, canary map[string]bool }
+
+func addCap(set *map[string]bool, v string) {
+	if *set == nil {
+		*set = map[string]bool{}
+	}
+	if v != "" && len(*set) < capLimit {
+		(*set)[v] = true
+	}
+}
+
+// observe records one artifact-phase event.
+func (c *capSet) observe(e evidence.Event) {
+	switch {
+	case e.Source == "gateway.http" || e.Source == "gateway.dns":
+		h, _ := field(e, "target.host")
+		if h == "" {
+			h, _ = field(e, "target.name")
+		}
+		if h == "" {
+			h, _ = field(e, "target.dst")
+		}
+		addCap(&c.host, h)
+	case e.Source == "sensor" && e.Type == "exec":
+		p, _ := field(e, "target.path")
+		addCap(&c.exec, p)
+	case e.Source == "sensor" && e.Type == "file_write":
+		p, _ := field(e, "target.path")
+		addCap(&c.write, p)
+	case e.Source == "sensor" && e.Type == "file_read":
+		if len(canaryIDs(e)) > 0 {
+			p, _ := field(e, "target.path")
+			addCap(&c.canary, p)
 		}
 	}
+}
+
+func (c *capSet) result(findings []Finding) Capabilities {
+	var observed map[string]bool
 	for _, f := range findings {
-		add("cap", f.Capability)
+		addCap(&observed, f.Capability)
 	}
-	for _, e := range events {
-		if e.Phase != PhaseArtifact {
-			continue
-		}
-		switch {
-		case e.Source == "gateway.http" || e.Source == "gateway.dns":
-			h, _ := field(e, "target.host")
-			if h == "" {
-				h, _ = field(e, "target.name")
-			}
-			if h == "" {
-				h, _ = field(e, "target.dst")
-			}
-			add("host", h)
-		case e.Source == "sensor" && e.Type == "exec":
-			p, _ := field(e, "target.path")
-			add("exec", p)
-		case e.Source == "sensor" && e.Type == "file_write":
-			p, _ := field(e, "target.path")
-			add("write", p)
-		case e.Source == "sensor" && e.Type == "file_read":
-			if len(canaryIDs(e)) > 0 {
-				p, _ := field(e, "target.path")
-				add("canary", p)
-			}
-		}
-	}
-	keys := func(k string) []string {
-		out := make([]string, 0, len(set[k]))
-		for v := range set[k] {
+	keys := func(set map[string]bool) []string {
+		out := make([]string, 0, len(set))
+		for v := range set {
 			out = append(out, v)
 		}
 		sort.Strings(out)
 		return out
 	}
-	return Capabilities{Observed: keys("cap"), NetworkHosts: keys("host"), Executables: keys("exec"), FilesWritten: keys("write"), CanariesRead: keys("canary")}
+	return Capabilities{Observed: keys(observed), NetworkHosts: keys(c.host), Executables: keys(c.exec),
+		FilesWritten: keys(c.write), CanariesRead: keys(c.canary)}
 }

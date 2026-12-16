@@ -1,6 +1,7 @@
 package evidence
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,5 +108,50 @@ func TestTypedEventDataVerifiesAfterReadingBack(t *testing.T) {
 	}
 	if got := events[0].Data["canaries"].([]any)[0].(map[string]any)["canary_id"]; got != "c1" {
 		t.Fatalf("data = %+v", events[0].Data)
+	}
+}
+
+func TestScanEventLogVisitsRecordsInOrderOneAtATime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	writeEvents(t, path, 5)
+	var seqs []int64
+	n, err := ScanEventLog(path, func(e Event) error {
+		seqs = append(seqs, e.Seq)
+		return nil
+	})
+	if err != nil || n != 5 {
+		t.Fatalf("n = %d, err = %v", n, err)
+	}
+	for i, s := range seqs {
+		if s != int64(i+1) {
+			t.Fatalf("sequence numbers %v", seqs)
+		}
+	}
+}
+
+func TestScanEventLogStopsAtTheCallersError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	writeEvents(t, path, 5)
+	stop := errors.New("stop")
+	calls := 0
+	_, err := ScanEventLog(path, func(e Event) error {
+		calls++
+		if e.Seq == 2 {
+			return stop
+		}
+		return nil
+	})
+	if !errors.Is(err, stop) || calls != 2 {
+		t.Fatalf("err = %v after %d calls", err, calls)
+	}
+}
+
+func TestScanEventLogRejectsAnEditedRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	writeEvents(t, path, 3)
+	b, _ := os.ReadFile(path)
+	os.WriteFile(path, []byte(strings.Replace(string(b), `"pid":2`, `"pid":999`, 1)), 0o644)
+	if _, err := ScanEventLog(path, func(Event) error { return nil }); err == nil {
+		t.Fatal("edited record was accepted")
 	}
 }

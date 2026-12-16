@@ -46,9 +46,17 @@ func sample() Report {
 			Findings:   []static.Finding{{Rule: "env-harvest", Severity: "high", Title: "Sends the environment somewhere", File: "run.sh", Line: 3, Excerpt: hostile}},
 			URLs:       []string{"https://evil.example/" + hostile},
 		},
-		Usage:  infer.Usage{Requests: 12, InputTokens: 40000, OutputTokens: 3000, SpendUSD: 0.0123},
-		Events: events,
+		Usage:    infer.Usage{Requests: 12, InputTokens: 40000, OutputTokens: 3000, SpendUSD: 0.0123},
+		Evidence: bySeq(events),
 	}
+}
+
+func bySeq(events []evidence.Event) map[int64]evidence.Event {
+	out := map[int64]evidence.Event{}
+	for _, e := range events {
+		out[e.Seq] = e
+	}
+	return out
 }
 
 func TestJSONReportCarriesVerdictFindingsAndTheirEvidence(t *testing.T) {

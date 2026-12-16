@@ -65,7 +65,7 @@ type Guest struct {
 // Evidence bounds what a run may write to the host's disk.
 type Evidence struct {
 	MaxPcapBytes int64 `yaml:"max_pcap_bytes" json:"max_pcap_bytes"`
-	MaxEvents    int   `yaml:"max_events" json:"max_events"`
+	MaxEvents    int   `yaml:"max_events" json:"max_events"` // guest-caused records in one run, about 700 bytes each
 }
 
 // MaxScratchMiB is the largest scratch disk a policy may give a run.
@@ -86,7 +86,7 @@ func Default() Policy {
 			MaxRequestBytes: 16 << 20,
 		},
 		Guest:    Guest{VCPU: 2, MemMiB: 1536, ScratchMiB: 2048},
-		Evidence: Evidence{MaxPcapBytes: 256 << 20, MaxEvents: 200_000},
+		Evidence: Evidence{MaxPcapBytes: 256 << 20, MaxEvents: 1_000_000},
 		Intake:   Intake{MaxEntries: 50_000, MaxTotalMiB: 1024, MaxFileMiB: 64, MaxFetchMiB: 1024, FetchTimeoutSeconds: 600},
 	}
 }

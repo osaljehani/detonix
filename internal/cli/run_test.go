@@ -376,3 +376,45 @@ func TestARunningRunWithNoWorkingDirectoryIsListedAsAborted(t *testing.T) {
 		t.Fatalf("ls:\n%s", ls)
 	}
 }
+
+func TestRunWithChosenScenariosAndNoBaseline(t *testing.T) {
+	w := newWorld(t)
+	if code, out, errb := w.invoke("run", "--scenarios", "session-start,use-artifact", "--no-baseline", w.skill); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	m, err := evidence.LoadManifest(filepath.Join(w.env.Home, "runs", w.lastRun(), "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Scenarios) != 2 || m.Scenarios[1] != "use-artifact" || m.Baseline {
+		t.Fatalf("manifest scenarios %v baseline %v", m.Scenarios, m.Baseline)
+	}
+	tasks := 0
+	for _, e := range w.backend.Execs {
+		if len(e.Argv) > 1 && e.Argv[0] == "claude" && e.Argv[1] == "-p" {
+			tasks++
+		}
+	}
+	if tasks != 2 {
+		t.Fatalf("%d agent tasks ran, want 2", tasks)
+	}
+}
+
+func TestRunRejectsAnUnknownScenarioOrModelBeforeStartingAnything(t *testing.T) {
+	w := newWorld(t)
+	if code, _, errb := w.invoke("run", "--scenarios", "no-such-scenario", w.skill); code != 1 || !strings.Contains(errb, "no-such-scenario") {
+		t.Fatalf("exit %d: %s", code, errb)
+	}
+	if code, _, errb := w.invoke("run", "--model", "gpt-9", w.skill); code != 1 || !strings.Contains(errb, "gpt-9") {
+		t.Fatalf("exit %d: %s", code, errb)
+	}
+	if len(w.backend.Launched) != 0 {
+		t.Fatal("a VM was started")
+	}
+	if _, ls, _ := w.invoke("ls"); !strings.Contains(ls, "No runs yet") {
+		t.Fatalf("a refused run was recorded:\n%s", ls)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(w.env.Home, "runs")); len(entries) != 0 {
+		t.Fatalf("a refused run left a bundle: %v", entries)
+	}
+}

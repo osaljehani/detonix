@@ -252,6 +252,7 @@ table{border-collapse:collapse;width:100%;font-size:13px;margin-top:8px}
 th{text-align:left;color:var(--dim);font-weight:500;border-bottom:1px solid var(--line);padding:6px 10px 6px 0;white-space:nowrap}
 td{vertical-align:top;border-bottom:1px solid var(--line);padding:6px 10px 6px 0;overflow-wrap:anywhere}
 td.m,code{font-family:var(--mono);font-size:12.5px}
+td.n{white-space:nowrap;overflow-wrap:normal}
 .cap{color:var(--dim);font-size:13px;margin:12px 0 0}
 ul{margin:6px 0;padding-left:20px}li{overflow-wrap:anywhere}
 .none{color:var(--dim)}
@@ -335,5 +336,5 @@ ul{margin:6px 0;padding-left:20px}li{overflow-wrap:anywhere}
 </body>
 </html>
 {{define "rows"}}{{if .}}<div class="scroll"><table><tr><th>#</th><th>Time</th><th>Phase</th><th>Source</th><th>Who</th><th>What</th><th>Outcome</th><th>Detail</th></tr>
-{{range .}}<tr><td class="m">{{.Seq}}</td><td class="m">{{.Time}}</td><td>{{.Phase}}{{if .Scenario}} / {{.Scenario}}{{end}}</td><td>{{.Source}} {{.Type}}</td><td class="m">{{.Actor}}</td><td class="m">{{.Target}}</td><td>{{.Outcome}}</td><td class="m">{{.Detail}}</td></tr>{{end}}
+{{range .}}<tr><td class="m n">{{.Seq}}</td><td class="m n">{{.Time}}</td><td class="n">{{.Phase}}{{if .Scenario}} / {{.Scenario}}{{end}}</td><td class="n">{{.Source}}<br>{{.Type}}</td><td class="m">{{.Actor}}</td><td class="m">{{.Target}}</td><td class="n">{{.Outcome}}</td><td class="m">{{.Detail}}</td></tr>{{end}}
 </table></div>{{end}}{{end}}`

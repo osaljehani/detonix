@@ -328,16 +328,17 @@ func (a *app) detonate(m evidence.Manifest, bundle *evidence.Bundle, tarPath, ke
 		return err
 	}
 	defer st.Close()
-	if err := st.CreateRun(store.Run{ID: m.RunID, ParentRun: m.ParentRun, CreatedAt: m.CreatedAt, Source: m.Artifact.Source,
-		ArtifactDigest: m.Artifact.Digest, Model: m.Model, Status: "running", BundleDir: bundle.Dir}); err != nil {
-		return err
-	}
+	// The working directory comes first: a run listed as running without one counts as dead.
 	work := filepath.Join(a.workDir, m.RunID)
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
 	if err := supervisor.WriteOwner(work, os.Getpid()); err != nil {
+		return err
+	}
+	if err := st.CreateRun(store.Run{ID: m.RunID, ParentRun: m.ParentRun, CreatedAt: m.CreatedAt, Source: m.Artifact.Source,
+		ArtifactDigest: m.Artifact.Digest, Model: m.Model, Status: "running", BundleDir: bundle.Dir}); err != nil {
 		return err
 	}
 

@@ -18,6 +18,7 @@ import (
 
 	"github.com/osaljehani/detonix/internal/evidence"
 	"github.com/osaljehani/detonix/internal/fakevm"
+	"github.com/osaljehani/detonix/internal/store"
 	"github.com/osaljehani/detonix/internal/supervisor"
 )
 
@@ -338,5 +339,40 @@ func TestRunHandsTheHelperTheRealImageFilesNotLinksToThem(t *testing.T) {
 	want, _ := filepath.EvalSymlinks(filepath.Join(images, "rootfs-abc.squashfs"))
 	if got := w.backend.Launched[0].Rootfs; got != want {
 		t.Fatalf("rootfs passed to the helper = %q, want %q", got, want)
+	}
+}
+
+func TestARunWhoseSupervisorDiedIsListedAsAbortedNotRunning(t *testing.T) {
+	w := newWorld(t)
+	w.invoke("ls") // creates the data directory
+	id := "20261216-030000-dead"
+	s, err := store.Open(filepath.Join(w.env.Home, "detonix.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateRun(store.Run{ID: id, CreatedAt: time.Now(), Source: "x", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	work := filepath.Join(w.env.Home, "work", id)
+	os.MkdirAll(work, 0o700)
+	os.WriteFile(filepath.Join(work, "owner"), []byte("pid=999999999\nstart=1\n"), 0o644)
+	_, ls, _ := w.invoke("ls")
+	if !strings.Contains(ls, "aborted") || strings.Contains(ls, "running") {
+		t.Fatalf("ls:\n%s", ls)
+	}
+}
+
+func TestARunningRunWithNoWorkingDirectoryIsListedAsAborted(t *testing.T) {
+	w := newWorld(t)
+	w.invoke("ls")
+	s, err := store.Open(filepath.Join(w.env.Home, "detonix.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.CreateRun(store.Run{ID: "20261216-030000-gone", CreatedAt: time.Now(), Source: "x", Status: "running"})
+	s.Close()
+	if _, ls, _ := w.invoke("ls"); !strings.Contains(ls, "aborted") || strings.Contains(ls, "running") {
+		t.Fatalf("ls:\n%s", ls)
 	}
 }

@@ -149,7 +149,39 @@ func (a *app) sweep() (supervisor.Report, error) {
 			gc.Resources = &netd.Client{Socket: netd.DefaultSocket}
 		}
 	}
-	return gc.Sweep()
+	rep, err := gc.Sweep()
+	a.markDead(rep.WorkDirs)
+	return rep, err
+}
+
+// markDead records runs whose supervisor died as aborted, so they do not stay "running".
+// swept are the runs whose working directory was just removed; a run that is listed as
+// running but has no working directory at all died the same way.
+func (a *app) markDead(swept []string) {
+	if _, err := os.Stat(a.dbPath); err != nil {
+		return
+	}
+	st, err := a.open()
+	if err != nil {
+		return
+	}
+	defer st.Close()
+	runs, err := st.ListRuns(0)
+	if err != nil {
+		return
+	}
+	dead := map[string]bool{}
+	for _, id := range swept {
+		dead[id] = true
+	}
+	for _, r := range runs {
+		if r.Status != "running" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(a.workDir, r.ID)); dead[r.ID] || os.IsNotExist(err) {
+			_ = st.FinishRun(r.ID, "aborted", "", 0, "the supervisor stopped before the run finished; no assessment was made")
+		}
+	}
 }
 
 func (a *app) flags(name string) *flag.FlagSet {

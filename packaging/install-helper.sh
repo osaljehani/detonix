@@ -12,6 +12,8 @@
 # installs those copies. firecracker and jailer must match packaging/firecracker.sha256.
 # The service unit and the pin file are staged the same way. The checkout itself has to be
 # trustworthy at the moment the script starts: the script and the pins are read from it.
+# A source that is a symbolic link is refused. If a step fails after the confirmation, the
+# files, account and directories are put back as they were.
 #
 #   --yes             do not ask (for scripts); the pinned hashes are still enforced
 #   --allow-unpinned  accept a firecracker or jailer that is not the pinned release
@@ -51,28 +53,68 @@ for tool in ip nft mkfs.ext4 sysctl sha256sum; do
     command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 1; }
 done
 
-# Stage the binaries where only root can reach them. Everything after this point reads the
+# Stage the files where only root can reach them. Everything after this point reads the
 # staged copies, so what is hashed and confirmed is exactly what gets installed.
 libdir=/usr/local/lib/detonix
-made_libdir=0
 stage=""
+made_dirs=()      # directories this run created, oldest first
+dests=()          # files this run replaces or creates
+committing=0      # 1 while installed files are being replaced
+done_ok=0
+created_user=0
 # shellcheck disable=SC2317  # runs from the EXIT trap
 cleanup() {
+    local i
+    if [ "$committing" -eq 1 ] && [ "$done_ok" -eq 0 ]; then
+        echo "the install failed part-way; putting back what was there before" >&2
+        # backup/5 is the socket unit: without one this was a first install, so switch it off.
+        [ -e "$stage/backup/5" ] || systemctl disable --now detonix-netd.socket 2>/dev/null || true
+        for i in "${!dests[@]}"; do
+            rm -f "${dests[$i]}.new"
+            if [ -e "$stage/backup/$i" ]; then
+                mv -f "$stage/backup/$i" "${dests[$i]}" || echo "could not restore ${dests[$i]}" >&2
+            else
+                rm -f "${dests[$i]}" || echo "could not remove ${dests[$i]}" >&2
+            fi
+        done
+        systemctl daemon-reload || true
+    fi
+    if [ "$done_ok" -eq 0 ]; then
+        [ "$created_user" -eq 0 ] || userdel detonix-vm || true
+        for ((i = ${#made_dirs[@]} - 1; i >= 0; i--)); do
+            [ "${made_dirs[$i]}" = "$libdir" ] || rmdir "${made_dirs[$i]}" 2>/dev/null || true
+        done
+    fi
     [ -z "$stage" ] || rm -rf "$stage"
-    [ "$made_libdir" -eq 0 ] || rmdir "$libdir" 2>/dev/null || true
+    if [ "$done_ok" -eq 0 ] && [ "${made_dirs[0]:-}" = "$libdir" ]; then
+        rmdir "$libdir" 2>/dev/null || true
+    fi
 }
 trap cleanup EXIT
-if [ ! -d "$libdir" ]; then
-    install -d -o root -g root -m 0755 "$libdir"
-    made_libdir=1
-fi
+make_dir() { # make_dir <mode> <dir>
+    [ -d "$2" ] && return 0
+    install -d -o root -g root -m "$1" "$2"
+    made_dirs+=("$2")
+}
+# Copy without following a link in the last path component, then look at what arrived: a
+# check on the source could be outrun, a check on the root-only copy cannot.
+stage_file() { # stage_file <source> <name> <mode>
+    cp -P -- "$1" "$stage/$2"
+    if [ -L "$stage/$2" ] || [ ! -f "$stage/$2" ]; then
+        echo "refusing: $1 is a symbolic link or not a regular file; give the file itself" >&2
+        exit 1
+    fi
+    chown root:root "$stage/$2"
+    chmod "$3" "$stage/$2"
+}
+make_dir 0755 "$libdir"
 stage="$(mktemp -d "$libdir/.stage.XXXXXX")"
 chmod 0700 "$stage"
-install -o root -g root -m 0755 "$fcdir/firecracker" "$stage/firecracker"
-install -o root -g root -m 0755 "$fcdir/jailer" "$stage/jailer"
-install -o root -g root -m 0755 "$netd" "$stage/detonix-netd"
-install -o root -g root -m 0644 "$unit" "$stage/detonix-netd.service"
-install -o root -g root -m 0600 "$pins" "$stage/firecracker.sha256"
+stage_file "$fcdir/firecracker" firecracker 0755
+stage_file "$fcdir/jailer" jailer 0755
+stage_file "$netd" detonix-netd 0755
+stage_file "$unit" detonix-netd.service 0644
+stage_file "$pins" firecracker.sha256 0600
 
 sum() { sha256sum "$1" | cut -d' ' -f1; }
 unpinned=0
@@ -110,16 +152,14 @@ if [ "$yes" -eq 0 ]; then
         *) echo "nothing was installed" >&2; exit 1 ;;
     esac
 fi
-made_libdir=0
-
-getent passwd detonix-vm >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin detonix-vm
+# Prepare everything that can fail before any installed file is touched.
+if ! getent passwd detonix-vm >/dev/null; then
+    useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin detonix-vm
+    created_user=1
+fi
 vmuid="$(id -u detonix-vm)"; vmgid="$(id -g detonix-vm)"
 
-install -d -o root -g root -m 0755 "$libdir" /etc/detonix
-install -d -o root -g root -m 0711 /var/lib/detonix /var/lib/detonix/jails
-install -o root -g root -m 0755 "$stage/firecracker" "$stage/jailer" "$stage/detonix-netd" "$libdir/"
-
-cat > /etc/detonix/netd.json <<JSON
+cat > "$stage/netd.json" <<JSON
 {
   "allow_uid": $uid,
   "vm_uid": $vmuid,
@@ -129,10 +169,7 @@ cat > /etc/detonix/netd.json <<JSON
   "jail_base": "/var/lib/detonix/jails"
 }
 JSON
-chmod 0644 /etc/detonix/netd.json
-
-install -o root -g root -m 0644 "$stage/detonix-netd.service" /etc/systemd/system/detonix-netd.service
-cat > /etc/systemd/system/detonix-netd.socket <<UNIT
+cat > "$stage/detonix-netd.socket" <<UNIT
 [Unit]
 Description=Detonix root helper socket
 
@@ -146,8 +183,29 @@ DirectoryMode=0755
 [Install]
 WantedBy=sockets.target
 UNIT
+
+make_dir 0755 /etc/detonix
+make_dir 0711 /var/lib/detonix
+make_dir 0711 /var/lib/detonix/jails
+
+# Replace the installed files. Each one is copied next to its destination and renamed into
+# place, and the old one is kept until the end: a failure from here on puts everything back.
+names=(firecracker jailer detonix-netd netd.json detonix-netd.service detonix-netd.socket)
+modes=(0755 0755 0755 0644 0644 0644)
+dests=("$libdir/firecracker" "$libdir/jailer" "$libdir/detonix-netd" /etc/detonix/netd.json
+    /etc/systemd/system/detonix-netd.service /etc/systemd/system/detonix-netd.socket)
+mkdir "$stage/backup"
+for i in "${!dests[@]}"; do
+    [ ! -e "${dests[$i]}" ] || cp -a -- "${dests[$i]}" "$stage/backup/$i"
+done
+committing=1
+for i in "${!dests[@]}"; do
+    install -o root -g root -m "${modes[$i]}" "$stage/${names[$i]}" "${dests[$i]}.new"
+    mv -f "${dests[$i]}.new" "${dests[$i]}"
+done
 systemctl daemon-reload
 systemctl enable --now detonix-netd.socket
+done_ok=1
 systemctl try-restart detonix-netd.service || true
 echo "detonix-netd installed: serving uid $uid, VMs run as uid $vmuid"
 exit 0

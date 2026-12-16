@@ -34,6 +34,7 @@ type Manifest struct {
 	Policy             policy.Policy `json:"policy"`
 	CanarySeed         string        `json:"canary_seed"`
 	ClockOffsetSeconds int64         `json:"clock_offset_seconds"`
+	GuestEpoch         int64         `json:"guest_epoch"` // wall clock the guest is set to at boot
 	Baseline           bool          `json:"baseline"`
 }
 
@@ -86,13 +87,16 @@ func NewManifest() Manifest {
 	if err != nil {
 		panic("crypto/rand: " + err.Error())
 	}
+	created := time.Now().UTC().Truncate(time.Second)
+	offset := (30 + days.Int64()) * 86400
 	return Manifest{
 		SchemaVersion:      ManifestSchema,
 		RunID:              NewRunID(),
-		CreatedAt:          time.Now().UTC().Truncate(time.Second),
+		CreatedAt:          created,
 		Policy:             policy.Default(),
 		CanarySeed:         hex.EncodeToString(seed),
-		ClockOffsetSeconds: (30 + days.Int64()) * 86400,
+		ClockOffsetSeconds: offset,
+		GuestEpoch:         created.Unix() + offset,
 		Baseline:           true,
 	}
 }
@@ -137,6 +141,7 @@ func (m Manifest) Validate() error {
 	need(m.Model != "", "model is required")
 	need(len(m.Scenarios) > 0, "at least one scenario is required")
 	need(len(m.CanarySeed) == 64, "canary_seed must be 32 bytes in hex")
+	need(m.GuestEpoch > 0, "guest_epoch is required")
 	if err := m.Policy.Validate(); err != nil {
 		errs = append(errs, err)
 	} else if m.Model != "" {

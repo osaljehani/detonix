@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osaljehani/detonix/internal/policy"
 )
@@ -46,6 +47,20 @@ func TestNewManifestHasFreshSeedAndClockOffset(t *testing.T) {
 	}
 	if a.ClockOffsetSeconds <= 0 {
 		t.Fatalf("clock offset should move the guest clock forward, got %d", a.ClockOffsetSeconds)
+	}
+	if want := a.CreatedAt.Unix() + a.ClockOffsetSeconds; a.GuestEpoch != want {
+		t.Fatalf("guest epoch = %d, want creation time plus offset = %d", a.GuestEpoch, want)
+	}
+}
+
+// A rerun must see the same wall clock as the original, or prompts that mention the date
+// would differ and a replay could not match.
+func TestRerunKeepsTheGuestClock(t *testing.T) {
+	m := sampleManifest()
+	m.CreatedAt = m.CreatedAt.Add(-48 * time.Hour)
+	m.GuestEpoch = m.CreatedAt.Unix() + m.ClockOffsetSeconds
+	if r := m.Rerun(); r.GuestEpoch != m.GuestEpoch {
+		t.Fatalf("rerun guest epoch = %d, want the original %d", r.GuestEpoch, m.GuestEpoch)
 	}
 }
 

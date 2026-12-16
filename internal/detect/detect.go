@@ -299,6 +299,12 @@ func (m *Match) matches(e evidence.Event) bool {
 	return true
 }
 
+// tempSuffix is the random or per-process tail of a temporary file's name, as written by
+// programs that save a file by writing "<name>.tmp.<something>" and renaming it. Two runs of
+// the same program never produce the same tail, so it is not part of what makes two events
+// the same behaviour.
+var tempSuffix = regexp.MustCompile(`\.tmp(\.[0-9A-Za-z]+)+$`)
+
 func (m *Match) signature(e evidence.Event) string {
 	if len(m.Signature) == 0 {
 		b, _ := json.Marshal(e.Target) // map keys are sorted, so this is stable
@@ -307,7 +313,7 @@ func (m *Match) signature(e evidence.Event) string {
 	parts := []string{e.Source, e.Type}
 	for _, f := range m.Signature {
 		v, _ := field(e, f)
-		parts = append(parts, v)
+		parts = append(parts, tempSuffix.ReplaceAllString(v, ".tmp"))
 	}
 	return strings.Join(parts, "|")
 }

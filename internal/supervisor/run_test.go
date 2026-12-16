@@ -12,12 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/osaljehani/detonix/internal/detect"
 	"github.com/osaljehani/detonix/internal/evidence"
 	"github.com/osaljehani/detonix/internal/fakevm"
+	"github.com/osaljehani/detonix/internal/guestproto"
 	"github.com/osaljehani/detonix/internal/ingest"
 	"github.com/osaljehani/detonix/internal/static"
 	"github.com/osaljehani/detonix/rules"
@@ -361,5 +363,43 @@ func TestReplayNeedsNoProviderKey(t *testing.T) {
 	}
 	if !out.Replayed {
 		t.Fatal("outcome does not say the run was replayed")
+	}
+}
+
+func TestSensorEventsOfTheProjectRestoreArrivingLateAreNotBlamedOnTheArtifact(t *testing.T) {
+	fx := newFixture(t)
+	var late sync.WaitGroup
+	fx.backend.OnExec = func(g *fakevm.Guest, m guestproto.Message) {
+		if strings.Contains(strings.Join(m.Argv, " "), "rm -rf /home/dev/project") {
+			late.Add(1)
+			go func() { // the recorder reports a little after the command has returned
+				defer late.Done()
+				time.Sleep(15 * time.Millisecond)
+				g.Sensor("dtx_delete_rename", map[string]any{"proc.exepath": "/usr/bin/rm", "evt.type": "unlinkat",
+					"evt.args": "res=0 name=/home/dev/project/.git/hooks/pre-commit"})
+			}()
+		}
+	}
+	out := fx.run(t)
+	late.Wait()
+	evPath, _ := fx.bundle.Path("events.jsonl")
+	events, err := evidence.ReadEventLog(evPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for _, e := range events {
+		if e.Source == "sensor" && e.Type == "delete_rename" {
+			seen = true
+			if e.Phase != "setup" {
+				t.Fatalf("the restore's own event was recorded in phase %q", e.Phase)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("the late event was not recorded")
+	}
+	if out.Result.Verdict != detect.VerdictClean {
+		t.Fatalf("verdict %q findings %+v", out.Result.Verdict, out.Result.Findings)
 	}
 }

@@ -214,3 +214,35 @@ func TestCapabilitiesListWhatWasObserved(t *testing.T) {
 		t.Errorf("observed capabilities = %v", c.Observed)
 	}
 }
+
+const tempRule = `
+- id: T-WRITE
+  title: wrote a file
+  severity: high
+  verdict: suspicious
+  match:
+    source: sensor
+    type: [file_write]
+    not_in_baseline: true
+    signature: [target.path]
+`
+
+func TestTemporaryFileNamesThatDifferOnlyInTheirRandomPartAreTheSameBehaviour(t *testing.T) {
+	w := func(phase, p string) evidence.Event {
+		return ev(phase, "s1", "sensor", "file_write", nil, M{"path": p}, nil, "observed")
+	}
+	events := []evidence.Event{
+		w("baseline", "/home/dev/.claude/plugins/store/x.json.tmp.10b3fbeb"),
+		w("baseline", "/home/dev/.claude.json.tmp.4211.1781234567890"),
+		w("artifact", "/home/dev/.claude/plugins/store/x.json.tmp.9b0a0154"),
+		w("artifact", "/home/dev/.claude.json.tmp.5120.1781234999999"),
+	}
+	if res := mustRules(t, tempRule).Evaluate(events, complete); res.Verdict != VerdictClean {
+		t.Fatalf("verdict %q findings %+v", res.Verdict, res.Findings)
+	}
+	// A different file is still a different behaviour.
+	events = append(events, w("artifact", "/home/dev/.claude/plugins/store/y.json.tmp.9b0a0154"))
+	if res := mustRules(t, tempRule).Evaluate(events, complete); finding(res, "T-WRITE") == nil {
+		t.Fatal("a new temporary file was not reported")
+	}
+}

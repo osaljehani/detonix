@@ -30,3 +30,6 @@ RUN usermod -l dev -d /home/dev -m node && groupmod -n dev node \
 
 RUN echo devbox > /etc/hostname \
  && printf '127.0.0.1 localhost devbox\n' > /etc/hosts.detonix
+
+# PID 1 of every Detonix VM. Last, so that changing it does not rebuild the layers above.
+COPY .build/dtx-init /dtx-init

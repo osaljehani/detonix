@@ -54,7 +54,8 @@ func (g *Guest) HTTP(method, host, path, body string, hdr ...string) (int, strin
 type Backend struct {
 	Dir string // a temporary directory for the fake VMs' sockets
 
-	OnTask     func(g *Guest, prompt string) // what the guest does when asked to run a task
+	OnTask     func(g *Guest, prompt string)        // what the guest does when asked to run a task
+	OnExec     func(g *Guest, m guestproto.Message) // called for every command, before it "runs"
 	Version    int
 	Silent     bool   // the guest never connects
 	HangOn     string // the guest never finishes a task whose prompt contains this
@@ -196,6 +197,9 @@ func (b *Backend) guest(sock string) {
 				if v, ok := strings.CutPrefix(e, "ANTHROPIC_AUTH_TOKEN="); ok {
 					g.Token = v
 				}
+			}
+			if b.OnExec != nil {
+				b.OnExec(g, m)
 			}
 			if len(m.Argv) > 2 && m.Argv[0] == "claude" && m.Argv[1] == "-p" {
 				if b.HangOn != "" && strings.Contains(m.Argv[2], b.HangOn) {

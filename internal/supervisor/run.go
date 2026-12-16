@@ -610,6 +610,7 @@ func (r *run) detonate(ctx context.Context, plan claudecode.Plan, scns []scenari
 		if _, err := sh("root", "rm -rf /home/dev/project && cp -a /var/lib/dtx/project.orig /home/dev/project", 60); stopped(err) {
 			return p, nil
 		}
+		time.Sleep(r.t.Settle) // the recorder reports the restore a moment after it has happened
 	}
 
 	// Only now does the artifact enter the guest.

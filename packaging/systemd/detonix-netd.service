@@ -1,0 +1,11 @@
+[Unit]
+Description=Detonix root helper (network namespaces and jailed microVMs for one user)
+Documentation=https://github.com/osaljehani/detonix
+Requires=detonix-netd.socket
+
+[Service]
+ExecStart=/usr/local/lib/detonix/detonix-netd
+# VMs are children of the helper and die with it.
+KillMode=control-group
+Restart=no
+NoNewPrivileges=yes

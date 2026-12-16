@@ -72,6 +72,18 @@ func args(s string) map[string]string {
 	return out
 }
 
+// resolvedPath turns the recorder's "name(/resolved/name)" form of a relative path argument
+// into the resolved path. Anything else is returned as it is.
+func resolvedPath(v string) string {
+	if strings.HasPrefix(v, "/") || !strings.HasSuffix(v, ")") {
+		return v
+	}
+	if i := strings.Index(v, "(/"); i > 0 && strings.HasSuffix(v[i+1:len(v)-1], "/"+path.Base(v[:i])) {
+		return v[i+1 : len(v)-1]
+	}
+	return v
+}
+
 // tupleDst reads the destination from "src->dst", where dst is address:port.
 func tupleDst(tuple string) (string, int64, bool) {
 	_, dst, ok := strings.Cut(tuple, "->")
@@ -164,12 +176,12 @@ func Parse(line string) (Event, bool) {
 		e.Data["op"] = text(f, "evt.type")
 		switch {
 		case a["newpath"] != "":
-			e.Target["path"] = a["newpath"]
-			e.Data["from"] = a["oldpath"]
+			e.Target["path"] = resolvedPath(a["newpath"])
+			e.Data["from"] = resolvedPath(a["oldpath"])
 		case a["name"] != "":
-			e.Target["path"] = a["name"]
+			e.Target["path"] = resolvedPath(a["name"])
 		default:
-			e.Target["path"] = a["path"]
+			e.Target["path"] = resolvedPath(a["path"])
 		}
 	case "priv":
 		e.Data["op"] = text(f, "evt.type")

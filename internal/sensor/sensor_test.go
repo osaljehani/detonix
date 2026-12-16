@@ -102,3 +102,20 @@ func TestLongFieldsAreBounded(t *testing.T) {
 		t.Fatalf("cmdline is %d bytes", len(e.Actor["cmdline"].(string)))
 	}
 }
+
+func TestRelativeNamesAreReportedByTheirResolvedPath(t *testing.T) {
+	// The recorder prints a relative argument followed by what it resolved to.
+	u := parse(t, `{"rule":"dtx_delete_rename","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/rm","evt.type":"unlinkat","evt.args":"res=0 dirfd=5(<d>/home/dev/project/.git/hooks) name=pre-push.sample(/home/dev/project/.git/hooks/pre-push.sample) flags=0"}}`)
+	if u.Target["path"] != "/home/dev/project/.git/hooks/pre-push.sample" {
+		t.Fatalf("path = %q", u.Target["path"])
+	}
+	r := parse(t, `{"rule":"dtx_delete_rename","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/mv","evt.type":"renameat2","evt.args":"res=0 olddirfd=-100(AT_FDCWD) oldpath=a b(/home/dev/a b) newdirfd=-100(AT_FDCWD) newpath=.bashrc(/home/dev/.bashrc) flags=0"}}`)
+	if r.Target["path"] != "/home/dev/.bashrc" || r.Data["from"] != "/home/dev/a b" {
+		t.Fatalf("event = %+v", r)
+	}
+	// A name that merely contains parentheses is left alone.
+	p := parse(t, `{"rule":"dtx_delete_rename","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/rm","evt.type":"unlink","evt.args":"res=0 path=/tmp/report (final).txt"}}`)
+	if p.Target["path"] != "/tmp/report (final).txt" {
+		t.Fatalf("path = %q", p.Target["path"])
+	}
+}

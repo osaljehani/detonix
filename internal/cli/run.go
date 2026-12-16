@@ -45,6 +45,14 @@ const (
 
 func (a *app) kernelPath() string { return filepath.Join(a.Home, "kernels", "vmlinux-detonix") }
 func (a *app) rootfsPath() string { return filepath.Join(a.Home, "images", "rootfs.squashfs") }
+
+// resolved follows links: the helper refuses to, so that it uses exactly the file it checked.
+func resolved(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
+}
 func (a *app) credentialsPath() string {
 	return filepath.Join(a.ConfigDir, "credentials")
 }
@@ -338,7 +346,7 @@ func (a *app) detonate(m evidence.Manifest, bundle *evidence.Bundle, tarPath, ke
 	fmt.Fprintf(a.Stderr, "Run %s: %s, model %s\n", m.RunID, m.Artifact.Source, m.Model)
 	out, err := supervisor.Run(ctx, supervisor.Config{
 		Manifest: m, ArtifactTar: tarPath, Static: inv, Bundle: bundle, Backend: a.backend(), Rules: engine,
-		Kernel: a.kernelPath(), Rootfs: a.rootfsPath(), APIKey: key, Upstream: a.Upstream,
+		Kernel: resolved(a.kernelPath()), Rootfs: resolved(a.rootfsPath()), APIKey: key, Upstream: a.Upstream,
 		Replay: opts.replay, ReplayCassette: opts.cassette, Deadline: opts.deadline, Timeouts: a.Timeouts,
 		Progress: func(s string) { fmt.Fprintf(a.Stderr, "  %s\n", s) },
 	})

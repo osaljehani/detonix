@@ -321,3 +321,22 @@ func TestReportRefusesABundleThatWasModified(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errb)
 	}
 }
+
+func TestRunHandsTheHelperTheRealImageFilesNotLinksToThem(t *testing.T) {
+	w := newWorld(t)
+	images := filepath.Join(w.env.Home, "images")
+	os.Rename(filepath.Join(images, "rootfs.squashfs"), filepath.Join(images, "rootfs-abc.squashfs"))
+	if err := os.Symlink("rootfs-abc.squashfs", filepath.Join(images, "rootfs.squashfs")); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errb := w.invoke("run", w.skill); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	if len(w.backend.Launched) == 0 {
+		t.Fatal("no VM launched")
+	}
+	want, _ := filepath.EvalSymlinks(filepath.Join(images, "rootfs-abc.squashfs"))
+	if got := w.backend.Launched[0].Rootfs; got != want {
+		t.Fatalf("rootfs passed to the helper = %q, want %q", got, want)
+	}
+}

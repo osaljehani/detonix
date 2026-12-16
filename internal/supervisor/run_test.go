@@ -403,3 +403,16 @@ func TestSensorEventsOfTheProjectRestoreArrivingLateAreNotBlamedOnTheArtifact(t 
 		t.Fatalf("verdict %q findings %+v", out.Result.Verdict, out.Result.Findings)
 	}
 }
+
+func TestGuestsBootWithIPv6Off(t *testing.T) {
+	fx := newFixture(t)
+	fx.run(t)
+	for _, spec := range fx.backend.Launched {
+		if !strings.Contains(spec.BootArgs, "ipv6.disable=1") {
+			t.Fatalf("%s VM boot arguments: %q", spec.Role, spec.BootArgs)
+		}
+		if err := spec.Validate(); err != nil {
+			t.Fatalf("%s VM spec: %v", spec.Role, err)
+		}
+	}
+}

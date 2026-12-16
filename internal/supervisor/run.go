@@ -426,7 +426,7 @@ func acceptOne(f *os.File, d time.Duration) (net.Conn, error) {
 }
 
 func bootArgs(mode string) string {
-	return "console=ttyS0 reboot=k panic=1 pci=off init=/dtx-init dtx.mode=" + mode + " quiet"
+	return "console=ttyS0 reboot=k panic=1 pci=off init=/dtx-init ipv6.disable=1 dtx.mode=" + mode + " quiet"
 }
 
 func extraFilesTar(files map[string]string) []byte {

@@ -155,7 +155,7 @@ func newSandbox(t *testing.T, kernel, rootfs string, boot bool) *sandbox {
 		return s
 	}
 	vm, err := c.Launch(s.run, netd.Spec{Role: netd.RoleRun, Kernel: kernel, Rootfs: rootfs,
-		BootArgs: "console=ttyS0 reboot=k panic=1 pci=off init=/dtx-init dtx.mode=run quiet",
+		BootArgs: "console=ttyS0 reboot=k panic=1 pci=off init=/dtx-init ipv6.disable=1 dtx.mode=run quiet",
 		VCPU:     2, MemMiB: 1024, ScratchMiB: 512, LifetimeSeconds: 300})
 	if err != nil {
 		t.Fatal(err)

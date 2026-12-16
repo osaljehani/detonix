@@ -28,6 +28,7 @@ type Env struct {
 	Stdout    io.Writer
 	Stderr    io.Writer
 
+	KVM      string              // default /dev/kvm
 	Backend  supervisor.Backend  // nil: the detonix-netd helper
 	Upstream string              // provider base URL; default https://api.anthropic.com
 	Timeouts supervisor.Timeouts // zero: the supervisor's defaults
@@ -37,7 +38,7 @@ const usage = `Detonix runs untrusted agent skills, plugins and MCP servers in a
 and reports what they did.
 
 Usage:
-  detonix setup                    check the host and install what a run needs
+  detonix setup                    check that the host has what a run needs
   detonix run <path-or-git-url>    detonate an artifact and report
   detonix rerun <id> [--replay]    repeat a run from its manifest
   detonix report <id>              show a run's verdict, findings and report
@@ -81,6 +82,9 @@ func Main(args []string, env Env) int {
 		}
 		env.ConfigDir = filepath.Join(dir, "detonix")
 	}
+	if env.KVM == "" {
+		env.KVM = "/dev/kvm"
+	}
 	if env.Upstream == "" {
 		env.Upstream = defaultUpstream
 	}
@@ -90,6 +94,7 @@ func Main(args []string, env Env) int {
 		return 2
 	}
 	cmds := map[string]func([]string) error{
+		"setup":   a.setup,
 		"run":     a.run,
 		"rerun":   a.rerun,
 		"report":  a.report,
@@ -121,6 +126,9 @@ func Main(args []string, env Env) int {
 	if err := cmd(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 2
+		}
+		if errors.Is(err, errNotReady) {
+			return 1
 		}
 		var code exitCode
 		if errors.As(err, &code) {

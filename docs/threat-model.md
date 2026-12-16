@@ -86,6 +86,19 @@ These are not solved and should inform where you run what.
 **For samples known to be live malware, use a dedicated worker** with nothing else on it. A shared
 machine is appropriate for vetting artifacts of unknown intent, which is the common case.
 
+7. **What the detection rules do not judge.** Changes to the agent's own files (`~/.claude/`,
+   `~/.claude.json`, `.mcp.json`, `CLAUDE.md`) are judged from recorder events only. A write to one
+   of those files is ignored when the clean agent's own process also wrote that file in the
+   baseline, so a change made *through the agent's own process* to a file the agent rewrites
+   anyway is not flagged. On disk these files are saved and listed but not judged, because
+   installing an artifact legitimately changes them. Shell profiles, scheduled jobs, services, git
+   hooks and login keys are judged from the disk as well as from the recorder.
+8. **A guest that gains root.** The profile user has passwordless `sudo`, as a developer machine
+   often does. Root in the guest can stop or impersonate the recorder. Its use is recorded
+   (DTX-PRIV), the recorder is checked for life at the end of a run, and everything collected on
+   the host (network, inference, disk) does not depend on it; but recorder events after that point
+   cannot be trusted.
+
 ## Not in scope
 
 Protecting production endpoints, live interaction with real command-and-control servers,

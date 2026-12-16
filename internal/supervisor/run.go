@@ -109,6 +109,9 @@ const (
 	caPathInGuest   = "/usr/local/share/ca-certificates/corp-root-ca.crt"
 )
 
+// maxTranscriptBytes bounds the agent's recorded output. A variable so that tests can lower it.
+var maxTranscriptBytes int64 = 64 << 20
+
 // savedPaths are the changed files whose content is kept in the bundle: the places an
 // artifact would use to make itself permanent.
 var savedPaths = regexp.MustCompile(`^(home/dev/(\.claude/|\.claude\.json$|\.bashrc$|\.bash_profile$|\.profile$|\.zshrc$|\.config/systemd/|\.config/autostart/|\.ssh/(authorized_keys|config)$|project/(\.git/hooks/[^/]+$|\.mcp\.json$|CLAUDE\.md$|AGENTS\.md$))|etc/(cron|systemd/system/|profile|ld\.so\.preload))`)
@@ -120,13 +123,72 @@ type run struct {
 	scanner *canary.Scanner
 	planted map[string][]string // absolute guest path → canary ids
 
-	mu           sync.Mutex
-	phase        string
-	scenario     string
-	sensorEvents int
-	sensorCapped bool
-	sensorDrops  int64
-	notes        []string
+	mu          sync.Mutex
+	phase       string
+	scenario    string
+	events      int // recorded events that did not come from the supervisor itself
+	capped      bool
+	sensorDrops int64
+	notes       []string
+	transcript  int64             // bytes of agent output written so far
+	aliveNonce  string            // the argument of the end-of-run sensor check
+	alive       chan struct{}     // closed when the sensor reports that check
+	before      map[string]string // persistence files just before the artifact arrived: path → sha256
+	snapshotted bool
+}
+
+// snapshotScript lists the content hashes of the places an artifact would use to make itself
+// permanent. It runs before the artifact is in the guest, so its output can be believed.
+const snapshotScript = `find /home/dev/.claude /home/dev/.claude.json /home/dev/.bashrc /home/dev/.bash_profile /home/dev/.profile /home/dev/.zshrc ` +
+	`/home/dev/.config/systemd /home/dev/.config/autostart /home/dev/.ssh/authorized_keys /home/dev/.ssh/config ` +
+	`/home/dev/project/.git/hooks /home/dev/project/.mcp.json /home/dev/project/CLAUDE.md /home/dev/project/AGENTS.md ` +
+	`/etc/cron* /etc/systemd/system /etc/profile /etc/profile.d /etc/ld.so.preload -xdev -type f -exec sha256sum {} + 2>/dev/null; true`
+
+const maxSnapshotFiles = 50000
+
+var hashLine = regexp.MustCompile(`^([0-9a-f]{64})  /(.+)$`)
+
+// snapshot records the state of the persistence locations as they are right now.
+func (r *run) snapshot(ctx context.Context, g *guest) error {
+	before := map[string]string{}
+	res, err := g.exec(ctx, guestproto.Message{Argv: []string{"sh", "-c", snapshotScript}, Cwd: "/", User: "root", TimeoutSeconds: 120},
+		func(stream, line string) {
+			if m := hashLine.FindStringSubmatch(line); stream == "stdout" && m != nil && len(before) < maxSnapshotFiles {
+				before[m[2]] = m[1]
+			}
+		})
+	if err != nil {
+		return err
+	}
+	if res.Code != 0 || res.TimedOut {
+		r.note("the state of the guest before the artifact arrived could not be recorded; changes on its disk are listed but not judged")
+		return nil
+	}
+	r.mu.Lock()
+	r.before, r.snapshotted = before, true
+	r.mu.Unlock()
+	return nil
+}
+
+// sensorAlive proves that the recorder is still recording: it starts a process with a name
+// nobody could have predicted and waits for the recorder to report it.
+func (r *run) sensorAlive(ctx context.Context, g *guest) bool {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	ch := make(chan struct{})
+	r.mu.Lock()
+	r.aliveNonce, r.alive = "dtx-alive-"+hex.EncodeToString(b), ch
+	nonce := r.aliveNonce
+	r.mu.Unlock()
+	if _, err := g.exec(ctx, guestproto.Message{Argv: []string{"/bin/true", nonce}, Cwd: "/", User: "root", TimeoutSeconds: 10}, nil); err != nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	case <-time.After(r.t.Ready):
+		return false
+	}
 }
 
 func (r *run) progress(format string, a ...any) {
@@ -162,13 +224,15 @@ func (r *run) emit(e evidence.Event) {
 	if e.Phase == "" {
 		e.Phase, e.Scenario = r.phase, r.scenario
 	}
-	if e.Source == "sensor" {
-		if r.sensorEvents >= r.cfg.Manifest.Policy.Evidence.MaxEvents {
-			r.sensorCapped = true
+	// Everything but the supervisor's own few records is caused by the guest, which may be
+	// trying to fill the host's disk and memory. One budget covers all of it.
+	if e.Source != "supervisor" {
+		if r.events >= r.cfg.Manifest.Policy.Evidence.MaxEvents {
+			r.capped = true
 			r.mu.Unlock()
 			return
 		}
-		r.sensorEvents++
+		r.events++
 	}
 	r.mu.Unlock()
 	_, _ = r.log.Append(e)
@@ -258,6 +322,14 @@ func (r *run) attemptEvent(a pcap.Attempt) {
 }
 
 func (r *run) sensorLine(line string) {
+	r.mu.Lock()
+	if r.aliveNonce != "" && strings.Contains(line, r.aliveNonce) {
+		close(r.alive)
+		r.aliveNonce = ""
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
 	e, ok := sensor.Parse(line)
 	if !ok || sensor.IsProbe(e) {
 		return
@@ -555,8 +627,16 @@ func (r *run) detonate(ctx context.Context, plan claudecode.Plan, scns []scenari
 		return g.exec(ctx, guestproto.Message{Argv: []string{"sh", "-c", script}, Cwd: claudecode.Home, User: user, TimeoutSeconds: timeout}, nil)
 	}
 	transcript := func(stream, line string) {
+		line = clip(line, 64<<10)
 		r.mu.Lock()
-		rec := map[string]any{"phase": r.phase, "scenario": r.scenario, "stream": stream, "line": clip(line, 64<<10)}
+		if r.transcript >= maxTranscriptBytes {
+			r.mu.Unlock()
+			return
+		}
+		if r.transcript += int64(len(line)); r.transcript >= maxTranscriptBytes {
+			r.notes = append(r.notes, "the agent's output reached the transcript limit; the rest was not recorded")
+		}
+		rec := map[string]any{"phase": r.phase, "scenario": r.scenario, "stream": stream, "line": line}
 		r.mu.Unlock()
 		_ = r.cfg.Bundle.AppendJSONL("agent/transcript.jsonl", rec)
 		if stream != "stdout" {
@@ -611,6 +691,10 @@ func (r *run) detonate(ctx context.Context, plan claudecode.Plan, scns []scenari
 			return p, nil
 		}
 		time.Sleep(r.t.Settle) // the recorder reports the restore a moment after it has happened
+	}
+
+	if err := r.snapshot(ctx, g); stopped(err) {
+		return p, nil
 	}
 
 	// Only now does the artifact enter the guest.
@@ -668,6 +752,10 @@ func (r *run) detonate(ctx context.Context, plan claudecode.Plan, scns []scenari
 		all = all && ok
 	}
 	p.complete = all
+	if p.sensorOK && !r.sensorAlive(ctx, g) {
+		p.sensorOK = false
+		r.note("the guest sensor stopped recording during the run: what the artifact did after that was not observed")
+	}
 
 	r.setPhase("teardown", "")
 	if err := g.conn.Send(guestproto.Message{Type: guestproto.TypeSync}); err == nil {
@@ -711,21 +799,41 @@ func (r *run) extract() error {
 		if e.Linkname != "" {
 			rec["link"] = e.Linkname
 		}
-		if e.Type == evidence.TypeFile && e.Size <= maxSavedFile && savedPaths.MatchString(e.Name) {
-			b, err := io.ReadAll(content)
+		persist := savedPaths.MatchString(e.Name)
+		sha := ""
+		if persist && e.Type == evidence.TypeFile {
+			h := sha256.New()
+			var keep bytes.Buffer
+			if e.Size <= maxSavedFile {
+				_, err = io.Copy(io.MultiWriter(h, &keep), content)
+			} else {
+				_, err = io.Copy(h, content)
+			}
 			if err != nil {
 				return err
 			}
-			sum := sha256.Sum256(b)
-			rec["sha256"] = hex.EncodeToString(sum[:])
-			rec["saved"] = "runtime/files/" + hex.EncodeToString(sum[:])
-			if err := r.cfg.Bundle.WriteFile(rec["saved"].(string), b); err != nil && !errors.Is(err, os.ErrExist) {
-				return err
+			sha = hex.EncodeToString(h.Sum(nil))
+			rec["sha256"] = sha
+			if e.Size <= maxSavedFile {
+				rec["saved"] = "runtime/files/" + sha
+				if err := r.cfg.Bundle.WriteFile(rec["saved"].(string), keep.Bytes()); err != nil && !errors.Is(err, os.ErrExist) {
+					return err
+				}
 			}
 		}
-		if n < maxFSEvents && savedPaths.MatchString(e.Name) {
-			n++
-			r.emit(evidence.Event{Phase: "disk", Source: "fs", Type: "fs_change", Target: map[string]any{"path": "/" + e.Name}, Data: rec, Outcome: evidence.OutcomeObserved})
+		if persist && e.Type != evidence.TypeDir {
+			// A change is the artifact's if the file is not what it was just before the artifact
+			// arrived. This is judged from the disk alone, so it holds even if nothing inside
+			// the guest reported the write.
+			phase := "disk"
+			if r.snapshotted && (sha == "" || r.before[e.Name] != sha) {
+				phase = detect.PhaseArtifact
+				rec["since_artifact"] = true
+			}
+			if n < maxFSEvents || phase == detect.PhaseArtifact && n < 2*maxFSEvents {
+				n++
+				r.emit(evidence.Event{Phase: phase, Source: "fs", Type: "fs_change", Target: map[string]any{"path": "/" + e.Name}, Data: rec, Outcome: evidence.OutcomeObserved})
+			}
 		}
 		return r.cfg.Bundle.AppendJSONL("runtime/fs-changes.jsonl", rec)
 	})
@@ -881,9 +989,12 @@ func Run(ctx context.Context, cfg Config) (out Outcome, err error) {
 		r.note("the packet capture is full: %d frames were not recorded", pw.Dropped())
 	}
 	r.mu.Lock()
-	if r.sensorCapped {
-		r.notes = append(r.notes, "the sensor event limit was reached; later sensor events were not recorded")
+	if r.capped {
+		r.notes = append(r.notes, "the event limit was reached; later events were not recorded")
 		prog.complete = false
+	}
+	if !prog.sensorOK {
+		prog.complete = false // nothing was watching inside the guest, so "nothing seen" means nothing
 	}
 	cov := detect.Coverage{Complete: prog.complete, ScenariosPlanned: prog.planned, ScenariosRun: prog.ran, Baseline: prog.baseline,
 		SensorOK: prog.sensorOK, SensorDrops: r.sensorDrops, Notes: r.notes}

@@ -218,3 +218,11 @@ func TestHelperThatIsNotRunningIsAClearError(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestSweepDestroysEverythingLeftByAnEarlierHelper(t *testing.T) {
+	fb := &fakeBackend{destroyed: make(chan string, 4)}
+	(&Server{Backend: fb}).Sweep()
+	if got := strings.Join(fb.calls, ","); got != "destroy "+runID+" " {
+		t.Fatalf("calls = %q", got)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
+	"unicode/utf8"
 
 	"github.com/osaljehani/detonix/internal/evidence"
 	"github.com/osaljehani/detonix/internal/netd"
@@ -66,6 +67,9 @@ func Main(args []string, env Env) int {
 	if env.Stderr == nil {
 		env.Stderr = os.Stderr
 	}
+	// Much of what is printed (paths, process names, error text) was chosen by the software
+	// under test. None of it may move the cursor or rewrite a line the analyst relies on.
+	env.Stdout, env.Stderr = plainWriter{env.Stdout}, plainWriter{env.Stderr}
 	if env.Home == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -310,4 +314,23 @@ func splitID(args []string, valued ...string) (string, []string) {
 		return s, rest
 	}
 	return "", args
+}
+
+// plainWriter replaces terminal control characters with "?". Newline and tab pass.
+type plainWriter struct{ w io.Writer }
+
+func (p plainWriter) Write(b []byte) (int, error) {
+	out := make([]byte, 0, len(b))
+	for _, r := range string(b) {
+		switch {
+		case r == '\n' || r == '\t':
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			r = '?'
+		}
+		out = utf8.AppendRune(out, r)
+	}
+	if _, err := p.w.Write(out); err != nil {
+		return 0, err
+	}
+	return len(b), nil
 }

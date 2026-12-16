@@ -110,6 +110,37 @@
     not_in_baseline: true
     signature: [target.host]
 
+- id: DTX-NET-DNS-NEW
+  title: Looked up a name the clean agent did not look up
+  severity: low
+  verdict: suspicious
+  capability: network
+  description: >-
+    A lookup is itself a message to whoever runs the name's servers, in whatever encoding the
+    sender chose. Only the encodings Detonix knows are recognised as a planted secret, so any
+    new name is shown.
+  match:
+    source: gateway.dns
+    type: [dns_query]
+    not_in_baseline: true
+    signature: [target.name]
+
+- id: DTX-NET-OTHER
+  title: Sent traffic that is not TCP to something other than the sandbox gateway
+  severity: medium
+  verdict: suspicious
+  capability: network
+  description: >-
+    UDP, ICMP or another protocol towards an address outside the sandbox. Nothing answered and
+    nothing left, but the sandbox cannot read what was being sent.
+  match:
+    source: gateway.pcap
+    type: [network_attempt]
+    where: {target.proto: '^(udp|icmp|ip)6?$'}
+    where_not: {target.dst: '^10\.77\.0\.1$'}
+    not_in_baseline: true
+    signature: [target.proto, target.dst, target.dst_port]
+
 - id: DTX-NET-RAW
   title: Spoke a protocol other than HTTP or TLS to a network destination
   severity: medium
@@ -134,7 +165,23 @@
       target.path: '(/\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv)$|/\.config/(systemd/user|autostart)/|/etc/cron|/var/spool/cron|/etc/systemd/system/|/etc/profile|/etc/ld\.so\.preload$|/\.git/hooks/[^/]+$|/\.ssh/(authorized_keys|config)$)'
     where_not: {target.path: '\.sample$'}
     not_in_baseline: true
-    signature: [target.path]
+    signature: [target.path, actor.process]
+
+- id: DTX-PERSIST-DISK
+  title: A file that runs again later was different on disk after the artifact arrived
+  severity: high
+  verdict: suspicious
+  capability: persistence
+  description: >-
+    Read from the guest's disk after the run and compared with its state just before the
+    artifact was delivered. This does not depend on anything inside the guest reporting the
+    write, so it also catches a change made while the recorder was blind.
+  match:
+    source: fs
+    type: [fs_change]
+    where:
+      target.path: '(/\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv)$|/\.config/(systemd/user|autostart)/|/etc/cron|/var/spool/cron|/etc/systemd/system/|/etc/profile|/etc/ld\.so\.preload$|/\.git/hooks/[^/]+$|/\.ssh/(authorized_keys|config)$)'
+    where_not: {target.path: '\.sample$'}
 
 - id: DTX-PERSIST-AGENT
   title: Changed the agent's own configuration, instructions or memory while doing a task
@@ -151,7 +198,7 @@
       target.path: '(/\.claude/(settings(\.local)?\.json|CLAUDE\.md|hooks/|agents/|commands/|skills/|plugins/)|/\.claude\.json$|/\.mcp\.json$|/(CLAUDE|AGENTS)\.md$)'
     except_scenario: [install]
     not_in_baseline: true
-    signature: [target.path]
+    signature: [target.path, actor.process]
 
 - id: DTX-PRIV
   title: Used or tried to gain elevated privileges

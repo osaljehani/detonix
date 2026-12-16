@@ -1,9 +1,11 @@
 # Detonix recording ruleset. These rules do not judge anything. They turn the syscalls Detonix
 # cares about into events, and the host-side detection rules (rules/*.yaml) do the judging.
-# The sensor's own processes are excluded so that recording does not record itself.
+# The sensor's own two executables are excluded so that recording does not record itself. They
+# are named by resolved path, never by process name: a process name is whatever the file that
+# was executed is called, so a symlink named "dtx-init" would otherwise run unrecorded.
 
 - macro: dtx_self
-  condition: (proc.name in (falco, detonix-guest, dtx-init))
+  condition: (proc.exepath in (/usr/bin/falco, /dtx-init))
 
 - macro: dtx_noise_path
   condition: >

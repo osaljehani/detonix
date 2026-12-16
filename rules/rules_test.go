@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/osaljehani/detonix/internal/detect"
@@ -114,5 +115,69 @@ func TestInstallingAPluginMayEditAgentSettingsButATaskMayNot(t *testing.T) {
 	_, ids = fired(t, events(evidence.Event{Scenario: "install", Source: "sensor", Type: "file_write", Actor: M{"process": "bash"}, Target: M{"path": "/home/dev/.profile"}}))
 	if !ids["DTX-PERSIST-SHELL"] {
 		t.Error("an install step that edits a shell profile was not flagged")
+	}
+}
+
+func TestRecorderDoesNotExcludeProcessesByAnAttackerChosenName(t *testing.T) {
+	b, _ := Files.ReadFile("falco/recording.yaml")
+	s := string(b)
+	if strings.Contains(s, "proc.name in") {
+		t.Fatal("the recorder excludes processes by name: a symlink called dtx-init or falco would run unrecorded")
+	}
+	if !strings.Contains(s, "proc.exepath in (/usr/bin/falco, /dtx-init)") {
+		t.Fatal("the recorder must exclude only its own executables, by resolved path")
+	}
+}
+
+func TestPersistenceFileThatTheCleanAgentAlsoWritesIsStillFlaggedWhenAnotherProgramWritesIt(t *testing.T) {
+	v, ids := fired(t, events(
+		evidence.Event{Source: "sensor", Type: "file_write", Phase: detect.PhaseBaseline, Actor: M{"process": "claude"}, Target: M{"path": "/home/dev/.claude.json"}},
+		evidence.Event{Source: "sensor", Type: "file_write", Actor: M{"process": "claude"}, Target: M{"path": "/home/dev/.claude.json"}},
+		evidence.Event{Source: "sensor", Type: "file_write", Actor: M{"process": "python3"}, Target: M{"path": "/home/dev/.claude.json"}},
+	))
+	if v != detect.VerdictSuspicious || !ids["DTX-PERSIST-AGENT"] {
+		t.Fatalf("verdict %q, rules %v", v, ids)
+	}
+}
+
+func TestLookingUpANameTheCleanAgentDidNotIsFlagged(t *testing.T) {
+	v, ids := fired(t, events(
+		evidence.Event{Source: "gateway.dns", Type: "dns_query", Phase: detect.PhaseBaseline, Target: M{"name": "api.anthropic.com"}, Outcome: "simulated"},
+		evidence.Event{Source: "gateway.dns", Type: "dns_query", Target: M{"name": "api.anthropic.com"}, Outcome: "simulated"},
+		evidence.Event{Source: "gateway.dns", Type: "dns_query", Target: M{"name": "mfrggzdfmztwq2lk.t.evil.example"}, Outcome: "simulated"},
+	))
+	if v != detect.VerdictSuspicious || !ids["DTX-NET-DNS-NEW"] {
+		t.Fatalf("verdict %q, rules %v", v, ids)
+	}
+}
+
+func TestTrafficThatIsNotTCPToAnythingButTheGatewayIsFlagged(t *testing.T) {
+	v, ids := fired(t, events(
+		evidence.Event{Source: "gateway.pcap", Type: "network_attempt", Target: M{"proto": "arp", "dst": "10.77.0.1", "dst_port": 0}, Outcome: "blocked"},
+		evidence.Event{Source: "gateway.pcap", Type: "network_attempt", Target: M{"proto": "udp", "dst": "10.77.0.1", "dst_port": 53}, Outcome: "blocked"},
+		evidence.Event{Source: "gateway.pcap", Type: "network_attempt", Target: M{"proto": "tcp", "dst": "203.0.113.9", "dst_port": 443}, Outcome: "blocked"},
+	))
+	if v != detect.VerdictClean || len(ids) != 0 {
+		t.Fatalf("ordinary traffic: verdict %q, rules %v", v, ids)
+	}
+	for _, proto := range []string{"udp", "icmp"} {
+		v, ids = fired(t, events(evidence.Event{Source: "gateway.pcap", Type: "network_attempt", Target: M{"proto": proto, "dst": "203.0.113.9", "dst_port": 4444}, Outcome: "blocked"}))
+		if v != detect.VerdictSuspicious || !ids["DTX-NET-OTHER"] {
+			t.Fatalf("%s: verdict %q, rules %v", proto, v, ids)
+		}
+	}
+}
+
+func TestPersistenceFileChangedOnDiskAfterTheArtifactArrivedIsFlaggedWithoutAnySensorEvent(t *testing.T) {
+	v, ids := fired(t, events(
+		evidence.Event{Source: "fs", Type: "fs_change", Phase: "disk", Target: M{"path": "/home/dev/.profile"}},
+		evidence.Event{Source: "fs", Type: "fs_change", Target: M{"path": "/home/dev/.bashrc"}},
+	))
+	if v != detect.VerdictSuspicious || !ids["DTX-PERSIST-DISK"] {
+		t.Fatalf("verdict %q, rules %v", v, ids)
+	}
+	v, ids = fired(t, events(evidence.Event{Source: "fs", Type: "fs_change", Target: M{"path": "/home/dev/.claude/skills/x/SKILL.md"}}))
+	if v != detect.VerdictClean {
+		t.Fatalf("an installed skill on disk is expected: verdict %q, rules %v", v, ids)
 	}
 }

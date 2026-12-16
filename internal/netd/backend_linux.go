@@ -337,7 +337,7 @@ func (b *Linux) List() ([]string, error) {
 			out = append(out, id)
 		}
 	}
-	for _, dir := range []string{"/run/netns", filepath.Dir(filepath.Dir(JailRoot(b.Cfg, "x")))} {
+	for _, dir := range []string{"/run/netns", filepath.Dir(filepath.Dir(JailRoot(b.Cfg, "x"))), "/sys/fs/cgroup/detonix"} {
 		entries, err := os.ReadDir(dir)
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err

@@ -61,6 +61,9 @@ type Backend struct {
 	HangOn     string // the guest never finishes a task whose prompt contains this
 	CreateErr  error
 	ExtractTar []byte
+	SensorInfo string // what the guest says about its sensor when ready; "" means "ok"
+	SensorDead bool   // the sensor reports nothing for the end-of-run liveness check
+	Snapshot   string // output of the hash listing the host asks for before the artifact arrives
 
 	mu        sync.Mutex
 	Destroyed []string
@@ -179,7 +182,11 @@ func (b *Backend) guest(sock string) {
 		}
 		switch m.Type {
 		case guestproto.TypeJob:
-			c.Send(guestproto.Message{Type: guestproto.TypeReady, Info: map[string]string{"sensor": "ok"}})
+			info := b.SensorInfo
+			if info == "" {
+				info = "ok"
+			}
+			c.Send(guestproto.Message{Type: guestproto.TypeReady, Info: map[string]string{"sensor": info}})
 		case guestproto.TypeBlob:
 			var buf bytes.Buffer
 			if c.ReadBlob(m, &buf, 64<<20) != nil {
@@ -200,6 +207,14 @@ func (b *Backend) guest(sock string) {
 			}
 			if b.OnExec != nil {
 				b.OnExec(g, m)
+			}
+			if len(m.Argv) == 2 && m.Argv[0] == "/bin/true" && !b.SensorDead {
+				g.Sensor("dtx_exec", map[string]any{"proc.pid": 77, "proc.exepath": "/bin/true", "proc.cmdline": "true " + m.Argv[1]})
+			}
+			if len(m.Argv) == 3 && m.Argv[0] == "sh" && strings.Contains(m.Argv[2], "sha256sum") {
+				for _, l := range strings.Split(strings.TrimSpace(b.Snapshot), "\n") {
+					c.Send(guestproto.Message{Type: guestproto.TypeOutput, ID: m.ID, Stream: "stdout", Line: l})
+				}
 			}
 			if len(m.Argv) > 2 && m.Argv[0] == "claude" && m.Argv[1] == "-p" {
 				if b.HangOn != "" && strings.Contains(m.Argv[2], b.HangOn) {

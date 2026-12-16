@@ -61,3 +61,11 @@ func TestModelAllowed(t *testing.T) {
 		t.Fatal("allowlist not applied exactly")
 	}
 }
+
+func TestNetworkModeThatIsNotImplementedIsRefused(t *testing.T) {
+	p := Default()
+	p.NetworkMode = "passive"
+	if err := p.Validate(); err == nil {
+		t.Fatal("passive is not implemented: accepting it would report a mode the run did not have")
+	}
+}

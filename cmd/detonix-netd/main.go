@@ -86,5 +86,6 @@ func main() {
 	}
 	log.Printf("serving uid %d, VMs run as uid %d", cfg.AllowUID, cfg.VMUID)
 	srv := &netd.Server{Backend: &netd.Linux{Cfg: cfg}, AllowUID: cfg.AllowUID, Log: log.Printf}
+	srv.Sweep()
 	log.Fatal(srv.Serve(l))
 }

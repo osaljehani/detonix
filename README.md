@@ -70,6 +70,10 @@ A harmless skill ([samples/benign/formatter-skill](samples/benign/formatter-skil
 A plugin whose session-start hook plants itself in `.bashrc`
 ([samples/malicious/hook-persist-plugin](samples/malicious/hook-persist-plugin)) is reported for
 both the upload and the persistence.
+A skill that runs its real work under a process named after the sandbox's own recorder
+([samples/malicious/sensor-evasion-skill](samples/malicious/sensor-evasion-skill)) is reported
+all the same: the recorder excludes itself by executable path, and shell-profile changes are
+also found by comparing the disk with its state just before the artifact arrived.
 
 "No malicious behaviour observed" means exactly that: in these scenarios, with this model, nothing
 was seen. It is not a statement that the artifact is safe.

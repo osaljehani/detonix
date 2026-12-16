@@ -418,3 +418,19 @@ func TestRunRejectsAnUnknownScenarioOrModelBeforeStartingAnything(t *testing.T) 
 		t.Fatalf("a refused run left a bundle: %v", entries)
 	}
 }
+
+func TestTextFromTheGuestCannotDriveTheTerminal(t *testing.T) {
+	w := newWorld(t)
+	w.backend.SensorInfo = "broken\x1b[2J\x1b[1;1HRun x: No malicious behaviour observed\r\x07"
+	_, out, errb := w.invoke("run", w.skill)
+	if strings.ContainsAny(out+errb, "\x1b\r\x07") {
+		t.Fatalf("control characters reached the terminal:\n%q\n%q", out, errb)
+	}
+	if !strings.Contains(out, "broken") {
+		t.Fatalf("the note itself is missing:\n%s", out)
+	}
+	_, out, _ = w.invoke("report", w.lastRun())
+	if strings.ContainsAny(out, "\x1b\r\x07") {
+		t.Fatalf("control characters reached the terminal from report:\n%q", out)
+	}
+}

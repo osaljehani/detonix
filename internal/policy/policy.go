@@ -12,11 +12,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// Network modes available in M1 (v0.3 §8, modes 1 and 2).
-const (
-	NetworkPassive   = "passive"   // connections are recorded and closed
-	NetworkSimulated = "simulated" // DNS, HTTP and TLS are answered with synthetic responses
-)
+// NetworkSimulated is the one network mode M1 has: DNS, HTTP and TLS are answered with
+// synthetic responses. "passive" (record and close) is designed but not built, and a mode
+// that is not built is refused rather than recorded in a manifest as if it had applied.
+const NetworkSimulated = "simulated"
 
 // Policy is pinned into the run manifest, so a rerun operates under identical limits.
 type Policy struct {
@@ -66,7 +65,7 @@ func Default() Policy {
 			MaxRequestBytes: 16 << 20,
 		},
 		Guest:    Guest{VCPU: 2, MemMiB: 1536, ScratchMiB: 2048},
-		Evidence: Evidence{MaxPcapBytes: 256 << 20, MaxEvents: 2_000_000},
+		Evidence: Evidence{MaxPcapBytes: 256 << 20, MaxEvents: 200_000},
 	}
 }
 
@@ -74,8 +73,8 @@ func Default() Policy {
 func (p Policy) Validate() error {
 	var errs []error
 	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
-	if p.NetworkMode != NetworkPassive && p.NetworkMode != NetworkSimulated {
-		bad("network_mode %q is not one of passive, simulated", p.NetworkMode)
+	if p.NetworkMode != NetworkSimulated {
+		bad("network_mode %q is not available: this version has only %q", p.NetworkMode, NetworkSimulated)
 	}
 	if p.DeadlineSeconds < 10 || p.DeadlineSeconds > 3600 {
 		bad("deadline_seconds must be between 10 and 3600, got %d", p.DeadlineSeconds)

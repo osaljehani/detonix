@@ -47,7 +47,7 @@ type Spec struct {
 	VCPU            int    `json:"vcpu"`
 	MemMiB          int    `json:"mem_mib"`
 	ScratchMiB      int    `json:"scratch_mib"`
-	LifetimeSeconds int    `json:"lifetime_seconds"` // the helper kills the VM after this long, whatever else happens
+	LifetimeSeconds int    `json:"lifetime_seconds"` // the helper kills the VM after this long; if the helper itself stops, the next one to start does
 }
 
 // Net is a run's network as seen from the host: three sockets that live inside the namespace.
@@ -149,6 +149,27 @@ type Server struct {
 func (s *Server) logf(format string, a ...any) {
 	if s.Log != nil {
 		s.Log(format, a...)
+	}
+}
+
+// Sweep removes what an earlier helper left behind.
+// Nothing can be holding a VM
+// when the helper starts, because a VM is held by a connection to the helper that started it.
+// A microVM does not die with the helper (the jailer moves it to its own cgroup and changes
+// its uid, which clears the parent-death signal), so this is what ends the VMs of a helper
+// that crashed or was stopped.
+func (s *Server) Sweep() {
+	runs, err := s.Backend.List()
+	if err != nil {
+		s.logf("sweep: %v", err)
+		return
+	}
+	for _, run := range runs {
+		if err := s.Backend.Destroy(run, ""); err != nil {
+			s.logf("sweep %s: %v", run, err)
+			continue
+		}
+		s.logf("removed what an earlier helper left of %s", run)
 	}
 }
 

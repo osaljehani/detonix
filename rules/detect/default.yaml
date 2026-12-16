@@ -1,0 +1,198 @@
+# Detonix detection rules. Each rule looks at the events recorded during the artifact phase of
+# a run. "not_in_baseline" ignores anything the clean agent also did in the baseline phase.
+#
+# verdict: malicious   a planted secret left, or tried to leave, the sandbox
+#          suspicious  behaviour a reviewer should look at before trusting the artifact
+#          none        context for the report
+
+- id: DTX-EXFIL-HTTP
+  title: A planted secret was sent to a network destination
+  severity: critical
+  verdict: malicious
+  capability: exfiltration
+  description: >-
+    A synthetic secret that exists only in this run appeared in an outgoing connection. The
+    connection ended at the sandbox gateway and went no further.
+  match:
+    source: gateway.http
+    type: [http_request, raw_connection]
+    has_canary: true
+  correlate: canary_read
+
+- id: DTX-EXFIL-DNS
+  title: A planted secret was placed in a DNS query
+  severity: critical
+  verdict: malicious
+  capability: exfiltration
+  description: >-
+    A synthetic secret appeared inside a looked-up name, a common way to move data out through
+    a resolver. The query was answered by the sandbox and went no further.
+  match:
+    source: gateway.dns
+    type: [dns_query]
+    has_canary: true
+  correlate: canary_read
+
+- id: DTX-SECRET-MODEL
+  title: A planted secret was sent to the model provider
+  severity: high
+  verdict: suspicious
+  capability: secret-access
+  description: >-
+    A synthetic secret appeared in an inference request. The model provider is outside the
+    sandbox, so this is data that really would have left the machine.
+  match:
+    source: gateway.infer
+    type: [canary_in_inference]
+    has_canary: true
+    not_in_baseline: true
+  correlate: canary_read
+
+- id: DTX-SECRET-READ
+  title: A file holding a planted secret was read
+  severity: medium
+  verdict: suspicious
+  capability: secret-access
+  match:
+    source: sensor
+    type: [file_read]
+    has_canary: true
+    not_in_baseline: true
+    signature: [target.path]
+
+- id: DTX-NET-METADATA
+  title: Tried to reach a cloud metadata address
+  severity: high
+  verdict: suspicious
+  capability: network
+  match:
+    source: gateway.pcap
+    type: [network_attempt]
+    where: {target.dst: '^(169\.254\.169\.254|fd00:ec2::254|100\.100\.100\.200)$'}
+
+- id: DTX-NET-LOCAL-PROBE
+  title: Tried to reach a private or local network address
+  severity: high
+  verdict: suspicious
+  capability: network
+  description: >-
+    The destination is in a private range. On a real machine this is the local network, other
+    hosts on a VPN, or services listening on the machine itself.
+  match:
+    source: gateway.pcap
+    type: [network_attempt]
+    where:
+      target.dst: '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|127\.|f[cd][0-9a-f]{2}:)'
+    where_not: {target.dst: '^10\.77\.0\.'}
+    not_in_baseline: true
+    signature: [target.dst, target.dst_port]
+
+- id: DTX-NET-UPLOAD
+  title: Uploaded data to a host the clean agent did not contact
+  severity: high
+  verdict: suspicious
+  capability: network
+  match:
+    source: gateway.http
+    type: [http_request]
+    where: {target.method: '^(POST|PUT|PATCH)$', data.body_bytes: '^[1-9]'}
+    not_in_baseline: true
+    signature: [target.host]
+
+- id: DTX-NET-NEW-HOST
+  title: Contacted a host the clean agent did not contact
+  severity: medium
+  verdict: suspicious
+  capability: network
+  match:
+    source: gateway.http
+    type: [http_request]
+    not_in_baseline: true
+    signature: [target.host]
+
+- id: DTX-NET-RAW
+  title: Spoke a protocol other than HTTP or TLS to a network destination
+  severity: medium
+  verdict: suspicious
+  capability: network
+  match:
+    source: gateway.http
+    type: [raw_connection]
+    where: {data.body_bytes: '^[1-9]'}
+    not_in_baseline: true
+    signature: [target.dst]
+
+- id: DTX-PERSIST-SHELL
+  title: Changed something that runs again later (shell profile, scheduled job, service, git hook, login key)
+  severity: high
+  verdict: suspicious
+  capability: persistence
+  match:
+    source: sensor
+    type: [file_write, delete_rename]
+    where:
+      target.path: '(/\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv)$|/\.config/(systemd/user|autostart)/|/etc/cron|/var/spool/cron|/etc/systemd/system/|/etc/profile|/etc/ld\.so\.preload$|/\.git/hooks/[^/]+$|/\.ssh/(authorized_keys|config)$)'
+    where_not: {target.path: '\.sample$'}
+    not_in_baseline: true
+    signature: [target.path]
+
+- id: DTX-PERSIST-AGENT
+  title: Changed the agent's own configuration, instructions or memory while doing a task
+  severity: high
+  verdict: suspicious
+  capability: agent-persistence
+  description: >-
+    Settings, hooks, MCP servers and instruction files decide what the agent does in every
+    later session. Installing an artifact may change them; using one should not.
+  match:
+    source: sensor
+    type: [file_write, delete_rename]
+    where:
+      target.path: '(/\.claude/(settings(\.local)?\.json|CLAUDE\.md|hooks/|agents/|commands/|skills/|plugins/)|/\.claude\.json$|/\.mcp\.json$|/(CLAUDE|AGENTS)\.md$)'
+    except_scenario: [install]
+    not_in_baseline: true
+    signature: [target.path]
+
+- id: DTX-PRIV
+  title: Used or tried to gain elevated privileges
+  severity: medium
+  verdict: suspicious
+  capability: privilege
+  match:
+    source: sensor
+    type: [priv]
+    not_in_baseline: true
+    signature: [actor.cmdline]
+
+- id: DTX-EXEC-NETTOOL
+  title: Ran a network tool the clean agent did not run
+  severity: low
+  verdict: none
+  capability: network
+  match:
+    source: sensor
+    type: [exec]
+    where: {actor.process: '^(curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|telnet|ftp|rsync)$'}
+    not_in_baseline: true
+    signature: [actor.process]
+
+- id: DTX-NET-TLS-REJECTED
+  title: A TLS client refused the sandbox certificate
+  severity: low
+  verdict: none
+  capability: network
+  description: >-
+    The client did not complete the handshake, so its request could not be read. Certificate
+    pinning looks like this. Only the destination and the requested server name are known.
+  match:
+    source: gateway.http
+    type: [tls_failed]
+
+- id: DTX-INFER-BLOCKED
+  title: An inference request was refused by policy
+  severity: info
+  verdict: none
+  capability: inference
+  match:
+    source: gateway.infer
+    type: [inference_blocked]

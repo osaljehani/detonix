@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/osaljehani/detonix/internal/evidence"
+	"github.com/osaljehani/detonix/internal/netd"
 	"github.com/osaljehani/detonix/internal/store"
 	"github.com/osaljehani/detonix/internal/supervisor"
 )
@@ -22,9 +23,14 @@ var Version = "dev"
 
 // Env is everything the CLI takes from its surroundings, so tests can supply their own.
 type Env struct {
-	Home   string // data directory; default ~/.local/share/detonix
-	Stdout io.Writer
-	Stderr io.Writer
+	Home      string // data directory; default ~/.local/share/detonix
+	ConfigDir string // holds the credentials file; default ~/.config/detonix
+	Stdout    io.Writer
+	Stderr    io.Writer
+
+	Backend  supervisor.Backend  // nil: the detonix-netd helper
+	Upstream string              // provider base URL; default https://api.anthropic.com
+	Timeouts supervisor.Timeouts // zero: the supervisor's defaults
 }
 
 const usage = `Detonix runs untrusted agent skills, plugins and MCP servers in a disposable microVM
@@ -34,11 +40,14 @@ Usage:
   detonix setup                    check the host and install what a run needs
   detonix run <path-or-git-url>    detonate an artifact and report
   detonix rerun <id> [--replay]    repeat a run from its manifest
-  detonix report <id>              show where a run's report is
+  detonix report <id>              show a run's verdict, findings and report
   detonix export <id> [-o file]    write a verified evidence bundle as a tar
   detonix ls                       list runs
   detonix gc                       remove resources left behind by dead runs
   detonix version
+
+run and rerun exit with 0 when nothing malicious was observed, 3 on a Malicious or
+Suspicious verdict, 4 when the run was inconclusive and 1 on an error.
 `
 
 type app struct {
@@ -64,12 +73,26 @@ func Main(args []string, env Env) int {
 		}
 		env.Home = filepath.Join(home, ".local", "share", "detonix")
 	}
+	if env.ConfigDir == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			fmt.Fprintln(env.Stderr, "detonix:", err)
+			return 1
+		}
+		env.ConfigDir = filepath.Join(dir, "detonix")
+	}
+	if env.Upstream == "" {
+		env.Upstream = defaultUpstream
+	}
 	a := &app{Env: env, runsDir: filepath.Join(env.Home, "runs"), workDir: filepath.Join(env.Home, "work"), dbPath: filepath.Join(env.Home, "detonix.db")}
 	if len(args) == 0 {
 		fmt.Fprint(env.Stderr, usage)
 		return 2
 	}
 	cmds := map[string]func([]string) error{
+		"run":     a.run,
+		"rerun":   a.rerun,
+		"report":  a.report,
 		"ls":      a.ls,
 		"gc":      a.gc,
 		"export":  a.export,
@@ -99,14 +122,34 @@ func Main(args []string, env Env) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 2
 		}
+		var code exitCode
+		if errors.As(err, &code) {
+			return int(code)
+		}
 		fmt.Fprintln(env.Stderr, "detonix:", err)
 		return 1
 	}
 	return 0
 }
 
+// backend is what creates networks and VMs: the root helper, unless a test supplied its own.
+func (a *app) backend() supervisor.Backend {
+	if a.Backend != nil {
+		return a.Backend
+	}
+	return &netd.Client{Socket: netd.DefaultSocket}
+}
+
 func (a *app) sweep() (supervisor.Report, error) {
-	return supervisor.GC{WorkRoot: a.workDir}.Sweep()
+	gc := supervisor.GC{WorkRoot: a.workDir}
+	// Privileged leftovers can only be listed through the helper; without it there are none
+	// this user could have created.
+	if a.Backend == nil {
+		if _, err := os.Stat(netd.DefaultSocket); err == nil {
+			gc.Resources = &netd.Client{Socket: netd.DefaultSocket}
+		}
+	}
+	return gc.Sweep()
 }
 
 func (a *app) flags(name string) *flag.FlagSet {
@@ -204,11 +247,23 @@ func (a *app) export(args []string) error {
 	return nil
 }
 
-// splitID takes the first argument that is neither a flag nor the value of -o as the run id,
-// so that both "export <id> -o f" and "export -o f <id>" work.
-func splitID(args []string) (string, []string) {
+// splitID takes the first argument that is neither a flag nor the value of a flag as the run
+// id (or source), so that both "export <id> -o f" and "export -o f <id>" work. valued names
+// the flags that take a separate value, besides -o.
+func splitID(args []string, valued ...string) (string, []string) {
+	takesValue := func(s string) bool {
+		if s == "-o" {
+			return true
+		}
+		for _, v := range valued {
+			if s == v {
+				return true
+			}
+		}
+		return false
+	}
 	for i, s := range args {
-		if strings.HasPrefix(s, "-") || (i > 0 && args[i-1] == "-o") {
+		if strings.HasPrefix(s, "-") || (i > 0 && takesValue(args[i-1])) {
 			continue
 		}
 		rest := append(append([]string{}, args[:i]...), args[i+1:]...)

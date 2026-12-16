@@ -109,6 +109,7 @@ func (b *Backend) Launch(run string, spec netd.Spec) (*netd.VM, error) {
 	b.Launched = append(b.Launched, spec)
 	b.mu.Unlock()
 	sock := filepath.Join(b.Dir, spec.Role+".sock")
+	os.Remove(sock) // a backend serves several runs in turn
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {
 		return nil, err

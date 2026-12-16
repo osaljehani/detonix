@@ -37,6 +37,7 @@ http_output:
   enabled: false
 program_output:
   enabled: false
+  program: ""
 webserver:
   enabled: false
 metrics:

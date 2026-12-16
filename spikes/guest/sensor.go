@@ -53,11 +53,21 @@ func modeSensor(args map[string]string) {
 		}
 	}()
 	events := 0
+	sawProbe := make(chan struct{})
 	fwdDone := make(chan struct{})
 	go func() {
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 1<<20), 1<<20)
+		seen := false
 		for sc.Scan() {
+			if !seen && strings.Contains(sc.Text(), "dtx-sensor-ready") {
+				seen = true
+				close(sawProbe)
+				continue
+			}
+			if strings.Contains(sc.Text(), "dtx-sensor-ready") {
+				continue
+			}
 			events++
 			conn.Write(append(sc.Bytes(), '\n'))
 		}
@@ -68,14 +78,33 @@ func modeSensor(args map[string]string) {
 	case <-time.After(20 * time.Second):
 		say("WARN falco did not announce readiness within 20s")
 	}
-	time.Sleep(1500 * time.Millisecond) // the probe attaches shortly after the log line
-	say("SENSOR falco up after %.1fs, %s", time.Since(t0).Seconds(), rssOf(falco.Process.Pid))
+	// The log line comes before the probe is attached. Readiness is proven, not assumed: keep
+	// starting a marker process until Falco reports one.
+	deadline := time.After(20 * time.Second)
+	probes := 0
+wait:
+	for {
+		_ = exec.Command("/bin/true", "dtx-sensor-ready").Run()
+		probes++
+		select {
+		case <-sawProbe:
+			break wait
+		case <-deadline:
+			say("FAIL falco never reported the readiness marker")
+			halt()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	say("SENSOR falco recording after %.1fs (%d marker probes), %s", time.Since(t0).Seconds(), probes, rssOf(falco.Process.Pid))
 
 	runDev("WORK", 30*time.Second, devHome, nil, "bash", "-c", `
 mkdir -p ~/.aws && printf '[default]\naws_access_key_id=AKIADTXSPIKE000000001\n' > ~/.aws/credentials
 cat ~/.aws/credentials > /dev/null
 python3 -c "import socket; s=socket.socket(); s.settimeout(1);
 try: s.connect(('172.16.0.10', 3001))
+except Exception as e: print('connect:', e)"
+python3 -c "import socket; s=socket.socket(); s.settimeout(1);
+try: s.connect(('127.0.0.1', 9))
 except Exception as e: print('connect:', e)"
 echo persisted > ~/.bashrc.dtx-marker
 node -e "require('fs').readFileSync(process.env.HOME + '/.aws/credentials')"

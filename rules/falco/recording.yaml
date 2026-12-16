@@ -48,7 +48,7 @@
   condition: evt.type=connect and fd.typechar in ('4', '6') and not dtx_self
   output: >
     connect pid=%proc.pid exe=%proc.exepath dst=%fd.sip dport=%fd.sport proto=%fd.l4proto
-    res=%evt.res cmdline=%proc.cmdline parent=%proc.pname
+    res=%evt.res args=%evt.args cmdline=%proc.cmdline parent=%proc.pname
   priority: INFO
   source: syscall
 

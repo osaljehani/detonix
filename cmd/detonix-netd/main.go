@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 
 	"github.com/osaljehani/detonix/internal/netd"
 )
@@ -49,6 +50,22 @@ func listener(cfg netd.Config) (*net.UnixListener, error) {
 	return l, os.Chmod(sock, 0o600)
 }
 
+// rootOnly refuses a file that anyone but root could have written or replaced: it must
+// belong to root and be writable by nobody else.
+func rootOnly(path string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if sys, ok := st.Sys().(*syscall.Stat_t); !ok || sys.Uid != 0 {
+		return fmt.Errorf("%s is not owned by root", path)
+	}
+	if st.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s is writable by users other than root", path)
+	}
+	return nil
+}
+
 func main() {
 	cfgPath := flag.String("config", netd.DefaultConfigPath, "configuration file (must be owned by root)")
 	flag.Parse()
@@ -57,24 +74,16 @@ func main() {
 	if os.Geteuid() != 0 {
 		log.Fatal("must run as root")
 	}
-	st, err := os.Stat(*cfgPath)
-	if err != nil {
+	if err := rootOnly(*cfgPath); err != nil {
 		log.Fatal(err)
-	}
-	if st.Mode().Perm()&0o022 != 0 {
-		log.Fatalf("%s is writable by users other than root", *cfgPath)
 	}
 	cfg, err := netd.LoadConfig(*cfgPath)
 	if err != nil {
 		log.Fatal(err)
 	}
 	for _, bin := range []string{cfg.Firecracker, cfg.Jailer} {
-		st, err := os.Stat(bin)
-		if err != nil {
+		if err := rootOnly(bin); err != nil {
 			log.Fatal(err)
-		}
-		if st.Mode().Perm()&0o022 != 0 {
-			log.Fatalf("%s is writable by users other than root", bin)
 		}
 	}
 	if err := os.MkdirAll(cfg.JailBase, 0o711); err != nil {

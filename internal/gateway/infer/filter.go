@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 )
@@ -80,6 +81,9 @@ func FilterBetas(header string) string {
 	return strings.Join(keep, ",")
 }
 
+// maxMaxTokens is far above any model's output limit and keeps budget arithmetic in range.
+const maxMaxTokens = 10_000_000
+
 type sanitizer struct{ stripped map[string]bool }
 
 func (s *sanitizer) strip(format string, a ...any) { s.stripped[fmt.Sprintf(format, a...)] = true }
@@ -131,6 +135,77 @@ func (s *sanitizer) walk(v any) any {
 	return v
 }
 
+// singleMeaning refuses a body that two JSON parsers could read differently: anything after
+// the first document, or an object with the same key twice (this parser keeps the last one,
+// others keep the first).
+func singleMeaning(body []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	type frame struct {
+		object bool
+		keys   map[string]bool
+		isKey  bool // the next token of an object is a key
+	}
+	var stack []*frame
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("request body is not a JSON object: %w", err)
+		}
+		top := (*frame)(nil)
+		if len(stack) > 0 {
+			top = stack[len(stack)-1]
+		}
+		if top != nil && top.object && top.isKey {
+			if d, ok := tok.(json.Delim); ok && d == '}' {
+				stack = stack[:len(stack)-1]
+			} else {
+				k, _ := tok.(string)
+				if top.keys[k] {
+					return fmt.Errorf("request body has the key %q twice in one object", clipKey(k))
+				}
+				top.keys[k] = true
+				top.isKey = false
+				continue
+			}
+		} else if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{':
+				stack = append(stack, &frame{object: true, keys: map[string]bool{}, isKey: true})
+				continue
+			case '[':
+				stack = append(stack, &frame{})
+				continue
+			case ']':
+				stack = stack[:len(stack)-1]
+			}
+		}
+		// A value has just ended (a scalar, or a closing bracket).
+		if len(stack) == 0 {
+			if dec.More() {
+				return errors.New("request body has data after the JSON object")
+			}
+			if _, err := dec.Token(); err != io.EOF {
+				return errors.New("request body has data after the JSON object")
+			}
+			return nil
+		}
+		if top = stack[len(stack)-1]; top.object {
+			top.isKey = true
+		}
+	}
+}
+
+func clipKey(k string) string {
+	if len(k) > 64 {
+		return strings.ToValidUTF8(k[:64], "") + "…"
+	}
+	return k
+}
+
 // Sanitize parses a Messages API request and returns the body to forward. When nothing had
 // to be removed the original bytes are returned untouched.
 func Sanitize(body []byte) ([]byte, RequestInfo, error) {
@@ -140,6 +215,11 @@ func Sanitize(body []byte) ([]byte, RequestInfo, error) {
 	var req map[string]any
 	if err := dec.Decode(&req); err != nil {
 		return nil, info, fmt.Errorf("request body is not a JSON object: %w", err)
+	}
+	// An untouched body is forwarded byte for byte, so it must mean to the provider exactly
+	// what it meant here: one document, and no key written twice.
+	if err := singleMeaning(body); err != nil {
+		return nil, info, err
 	}
 	model, ok := req["model"].(string)
 	if !ok || model == "" {
@@ -151,8 +231,18 @@ func Sanitize(body []byte) ([]byte, RequestInfo, error) {
 	}
 	info.Model = model
 	info.Stream, _ = req["stream"].(bool)
-	if n, ok := req["max_tokens"].(json.Number); ok {
-		info.MaxTokens, _ = n.Int64()
+	// The budgets reserve max_tokens before a request is sent, so it has to be a number the
+	// reservation can trust: a positive integer, written as one.
+	if v, present := req["max_tokens"]; present {
+		n, ok := v.(json.Number)
+		if !ok {
+			return nil, info, errors.New("max_tokens must be a positive integer")
+		}
+		mt, err := n.Int64()
+		if err != nil || mt <= 0 || mt > maxMaxTokens {
+			return nil, info, errors.New("max_tokens must be a positive integer")
+		}
+		info.MaxTokens = mt
 	}
 
 	s := &sanitizer{stripped: map[string]bool{}}

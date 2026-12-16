@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -61,6 +62,7 @@ type EventLog struct {
 	runID string
 	seq   int64
 	head  string
+	bytes int64
 }
 
 // CreateEventLog starts a new log. It refuses to overwrite an existing one.
@@ -86,7 +88,45 @@ func canonical(m map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	var out map[string]any
-	return out, json.Unmarshal(b, &out)
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	if len(b) <= maxEventPartBytes {
+		return out, nil
+	}
+	// Most of what a record holds was chosen by the guest. Cut long strings first; if the part
+	// is still too large (very many keys or elements), keep only the fact that it was.
+	clipStrings(out)
+	if c, err := json.Marshal(out); err != nil || len(c) > maxEventPartBytes {
+		return map[string]any{"truncated": true, "original_bytes": len(b)}, nil
+	}
+	out["truncated"] = true
+	return out, nil
+}
+
+// Bounds on one record. Actor, Target and Data are each kept under maxEventPartBytes as
+// written, so a record is far below the line length ScanEventLog accepts.
+const (
+	maxEventString    = 4096
+	maxEventPartBytes = 64 << 10
+)
+
+func clipStrings(v any) any {
+	switch x := v.(type) {
+	case string:
+		if len(x) > maxEventString {
+			return strings.ToValidUTF8(x[:maxEventString], "") + "…"
+		}
+	case []any:
+		for i := range x {
+			x[i] = clipStrings(x[i])
+		}
+	case map[string]any:
+		for k, val := range x {
+			x[k] = clipStrings(val)
+		}
+	}
+	return v
 }
 
 func (l *EventLog) Append(e Event) (Event, error) {
@@ -125,7 +165,15 @@ func (l *EventLog) Append(e Event) (Event, error) {
 		return Event{}, err
 	}
 	l.head = h
+	l.bytes += int64(len(b)) + 1
 	return e, nil
+}
+
+// Bytes is the size of the log as written so far.
+func (l *EventLog) Bytes() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.bytes
 }
 
 // Head returns the hash of the most recent record, or "" for an empty log.

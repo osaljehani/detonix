@@ -36,6 +36,10 @@ var DefaultTarLimits = TarLimits{
 	MaxNameBytes:  4096,
 }
 
+// maxXattrBytes bounds the extended attributes of one member. The extractor sends only the
+// overlay's own, which are a few bytes.
+const maxXattrBytes = 4096
+
 // Entry types. Only TypeFile ever carries content.
 const (
 	TypeFile     = "file"
@@ -161,12 +165,16 @@ func readTar(r io.Reader, lim TarLimits, fn func(e TarEntry, content io.Reader) 
 			Name: name, Type: entryType(h.Typeflag), Mode: uint32(h.Mode) & 0o7777, UID: h.Uid, GID: h.Gid,
 			Linkname: h.Linkname, Major: h.Devmajor, Minor: h.Devminor, ModTime: h.ModTime.UTC(),
 		}
+		xattrBytes := 0
 		for k, v := range h.PAXRecords {
 			if x, ok := strings.CutPrefix(k, "SCHILY.xattr."); ok {
 				if e.Xattrs == nil {
 					e.Xattrs = map[string]string{}
 				}
 				e.Xattrs[x] = v
+				if xattrBytes += len(x) + len(v); xattrBytes > maxXattrBytes {
+					return out, fmt.Errorf("%w: %q carries more than %d bytes of extended attributes", ErrLimit, name, maxXattrBytes)
+				}
 			}
 		}
 		if e.Type != TypeFile {
@@ -174,8 +182,9 @@ func readTar(r io.Reader, lim TarLimits, fn func(e TarEntry, content io.Reader) 
 				if err := fn(e, nil); err != nil {
 					return out, err
 				}
+			} else {
+				out = append(out, e)
 			}
-			out = append(out, e)
 			continue
 		}
 		if h.Size < 0 || h.Size > lim.MaxFileBytes {
@@ -203,7 +212,9 @@ func readTar(r io.Reader, lim TarLimits, fn func(e TarEntry, content io.Reader) 
 			return out, fmt.Errorf("read %q: %w", name, err)
 		}
 		e.SHA256 = hex.EncodeToString(sum.Sum(nil))
-		out = append(out, e)
+		if fn == nil { // a caller that streams has had the entry already; only a listing keeps it
+			out = append(out, e)
+		}
 	}
 }
 

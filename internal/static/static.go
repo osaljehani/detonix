@@ -69,12 +69,18 @@ type Result struct {
 	Findings   []Finding   `json:"findings"`
 	URLs       []string    `json:"urls"`
 	Stats      Stats       `json:"stats"`
+	// Truncated is set when the artifact produced more findings or addresses than are kept.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 const (
 	maxScanBytes = 2 << 20
 	maxExcerpt   = 240
 	maxPerRule   = 20 // findings of one rule per file
+	// The whole result is held in memory and rendered into the report, so it is bounded
+	// whatever the artifact contains.
+	maxFindings = 5000
+	maxURLs     = 2000
 )
 
 type heuristic struct {
@@ -170,7 +176,21 @@ type analysis struct {
 	urls map[string]bool
 }
 
-func (a *analysis) add(f Finding) { a.res.Findings = append(a.res.Findings, f) }
+func (a *analysis) add(f Finding) {
+	if len(a.res.Findings) >= maxFindings {
+		a.res.Truncated = true
+		return
+	}
+	a.res.Findings = append(a.res.Findings, f)
+}
+
+func (a *analysis) addURL(u string) {
+	if len(a.urls) >= maxURLs && !a.urls[u] {
+		a.res.Truncated = true
+		return
+	}
+	a.urls[u] = true
+}
 
 func (a *analysis) scanText(name string, content []byte) {
 	isDoc := strings.EqualFold(path.Ext(name), ".md")
@@ -181,7 +201,7 @@ func (a *analysis) scanText(name string, content []byte) {
 			line = line[:20000]
 		}
 		for _, u := range urlRe.FindAllString(line, -1) {
-			a.urls[strings.TrimRight(u, ".,;:")] = true
+			a.addURL(strings.TrimRight(u, ".,;:"))
 		}
 		for _, h := range heuristics {
 			if h.docsOnly && !isDoc {

@@ -147,6 +147,10 @@ const snapshotScript = `find /home/dev/.claude /home/dev/.claude.json /home/dev/
 
 const maxSnapshotFiles = 50000
 
+// avgEventBytes turns the event limit into a size limit for the event log: the policy counts
+// records "about 700 bytes each".
+const avgEventBytes = 1024
+
 var hashLine = regexp.MustCompile(`^([0-9a-f]{64})  /(.+)$`)
 
 // snapshot records the state of the persistence locations as they are right now.
@@ -228,7 +232,10 @@ func (r *run) emit(e evidence.Event) {
 	// Everything but the supervisor's own few records is caused by the guest, which may be
 	// trying to fill the host's disk and memory. One budget covers all of it.
 	if e.Source != "supervisor" {
-		if r.events >= r.cfg.Manifest.Policy.Evidence.MaxEvents {
+		// The limit is a number of records of ordinary size; a guest that makes every record
+		// as large as a record may be reaches it in bytes first.
+		limit := r.cfg.Manifest.Policy.Evidence.MaxEvents
+		if r.events >= limit || r.log.Bytes() >= int64(limit)*avgEventBytes {
 			r.capped = true
 			r.mu.Unlock()
 			return

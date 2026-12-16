@@ -135,7 +135,10 @@ func (b *Linux) Create(run string, uid uint32) (*Net, error) {
 // following links and checked through the open descriptor, so what is linked or copied is
 // exactly the file that was checked.
 func place(src string, callerUID uint32, dir, name string) error {
-	fd, err := unix.Open(src, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	// The type is checked only after the open, so the open itself must be harmless on whatever
+	// the path names: O_NONBLOCK so that a FIFO does not hold this request for ever, O_NOCTTY
+	// so that a terminal does not become the helper's own.
+	fd, err := unix.Open(src, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
 	if err != nil {
 		return fmt.Errorf("%s: %w", src, err)
 	}

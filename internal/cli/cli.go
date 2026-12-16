@@ -326,6 +326,8 @@ func (p plainWriter) Write(b []byte) (int, error) {
 		case r == '\n' || r == '\t':
 		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
 			r = '?'
+		case (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0x200e || r == 0x200f || r == 0x061c:
+			r = '?' // bidirectional controls reorder what a terminal shows
 		}
 		out = utf8.AppendRune(out, r)
 	}

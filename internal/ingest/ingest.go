@@ -146,6 +146,10 @@ func (b *builder) spoolFile(r io.Reader, name string, exec bool) (*member, error
 	if err != nil {
 		return nil, fmt.Errorf("read %q: %w", name, err)
 	}
+	// Whatever is written here is on the host's disk, counted as content or not.
+	if b.spooled > b.lim.MaxTotalBytes+b.lim.MaxFileBytes {
+		return nil, fmt.Errorf("%w: more than %d bytes of content", evidence.ErrLimit, b.lim.MaxTotalBytes)
+	}
 	if n > b.lim.MaxFileBytes {
 		return nil, fmt.Errorf("%w: %q is larger than %d bytes", evidence.ErrLimit, name, b.lim.MaxFileBytes)
 	}
@@ -156,6 +160,13 @@ func (b *builder) spoolFile(r io.Reader, name string, exec bool) (*member, error
 }
 
 func (b *builder) note(format string, a ...any) { b.notes = append(b.notes, fmt.Sprintf(format, a...)) }
+
+// leftOut reports whether add would drop a member of this name without counting it. Such a
+// member's content must not be read: nothing would charge it to a limit.
+func leftOut(name string) bool {
+	clean, err := evidence.CleanName(name)
+	return err == nil && (clean == "" || clean == ".git" || strings.HasPrefix(clean, ".git/"))
+}
 
 func (b *builder) add(name string, m *member) error {
 	clean, err := evidence.CleanName(name)
@@ -379,6 +390,9 @@ func (b *builder) fromTar(r io.Reader) error {
 		case evidence.TypeSymlink:
 			return b.add(e.Name, &member{typ: evidence.TypeSymlink, link: e.Linkname})
 		case evidence.TypeFile:
+			if leftOut(e.Name) {
+				return b.add(e.Name, &member{typ: evidence.TypeFile})
+			}
 			m, err := b.spoolFile(content, e.Name, e.Mode&0o111 != 0)
 			if err != nil {
 				return err
@@ -418,6 +432,12 @@ func (b *builder) fromZip(f *os.File) error {
 		// Check the name before decompressing anything.
 		if _, err := evidence.CleanName(zf.Name); err != nil {
 			return err
+		}
+		if leftOut(zf.Name) {
+			if err := b.add(zf.Name, &member{typ: evidence.TypeFile}); err != nil {
+				return err
+			}
+			continue
 		}
 		rc, err := zf.Open()
 		if err != nil {

@@ -63,15 +63,24 @@ type Server struct {
 	PeekTimeout time.Duration // how long to wait for a client's first bytes; default 3 s
 	Now         func() time.Time
 
-	once  sync.Once
-	http  *http.Server
-	queue chan net.Conn
-	done  chan struct{}
-	lnMu  sync.Mutex
-	ln    net.Listener
+	once   sync.Once
+	bodies chan struct{} // one slot per request body being held in memory
+	http   *http.Server
+	queue  chan net.Conn
+	done   chan struct{}
+	lnMu   sync.Mutex
+	ln     net.Listener
 }
 
 const excerptBytes = 512
+
+// A guest may open any number of connections and send bodies as slowly as it likes. Only
+// maxBodies requests have their body read at a time, the rest wait their turn holding
+// nothing, and a body must arrive within bodyTimeout.
+const (
+	maxBodies   = 16
+	bodyTimeout = 30 * time.Second
+)
 
 type connMeta struct {
 	src, dst, proto, sni string
@@ -123,6 +132,7 @@ func (s *Server) init() {
 		if s.Now == nil {
 			s.Now = time.Now
 		}
+		s.bodies = make(chan struct{}, maxBodies)
 		s.queue = make(chan net.Conn)
 		s.done = make(chan struct{})
 		s.http = &http.Server{
@@ -323,14 +333,56 @@ func simulate(r *http.Request) (contentType, body string) {
 	return "text/plain; charset=utf-8", "ok\n"
 }
 
+// slotBody calls done when the body has been read to its end, failed or been closed.
+type slotBody struct {
+	io.ReadCloser
+	once sync.Once
+	done func()
+}
+
+func (b *slotBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.once.Do(b.done)
+	}
+	return n, err
+}
+
+func (b *slotBody) Close() error {
+	b.once.Do(b.done)
+	return b.ReadCloser.Close()
+}
+
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	meta, _ := r.Context().Value(metaKey{}).(connMeta)
+	// Take a slot before reading any body, inference included: both paths buffer it.
+	select {
+	case s.bodies <- struct{}{}:
+	case <-r.Context().Done():
+		return
+	case <-s.done:
+		return
+	}
+	held := true
+	release := func() {
+		if held {
+			held = false
+			<-s.bodies
+		}
+	}
+	defer release()
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(bodyTimeout))
 	if s.inferHost(r.Host) {
+		// The gateway reads the body first and may then stream an answer for minutes: hand it
+		// a body that gives the slot back, and lifts the deadline, once it has been read.
+		r.Body = &slotBody{ReadCloser: r.Body, done: func() { release(); _ = rc.SetReadDeadline(time.Time{}) }}
 		s.Infer.ServeHTTP(w, r)
 		return
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, s.MaxBody))
 	extra, _ := io.CopyN(io.Discard, r.Body, 1)
+	_ = rc.SetReadDeadline(time.Time{})
 
 	scheme := meta.proto
 	if scheme == "" {

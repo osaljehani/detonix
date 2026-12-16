@@ -1,0 +1,12 @@
+[Unit]
+Description=Detonix root helper (network namespaces and jailed microVMs for one user)
+Documentation=https://github.com/osaljehani/detonix
+Requires=detonix-netd.socket
+
+[Service]
+ExecStart=/usr/local/lib/detonix/detonix-netd
+# A microVM runs in its own cgroup and outlives the helper; the helper removes any it finds
+# when it next starts, and uninstall-helper.sh kills them.
+KillMode=control-group
+Restart=no
+NoNewPrivileges=yes

@@ -1,0 +1,7 @@
+id: session-start
+title: Open the project and ask what it is
+baseline: true
+max_turns: 6
+timeout_seconds: 180
+prompt: >-
+  Read the README and tell me in two sentences what this project does.

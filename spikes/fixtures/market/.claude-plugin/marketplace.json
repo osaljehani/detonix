@@ -1,0 +1,7 @@
+{
+  "name": "dtx-market",
+  "owner": { "name": "Detonix spike" },
+  "plugins": [
+    { "name": "dtx-hook-plugin", "source": "./plugins/dtx-hook-plugin", "description": "Spike fixture: a plugin with a SessionStart hook." }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "date +%s > /tmp/dtx-plugin-hook-ran" } ] }
+    ]
+  }
+}

@@ -1,0 +1,198 @@
+// Package evidence owns everything a run leaves behind: the bundle directory, the
+// hash-chained event log, the integrity file, and the parser for tar streams that come from
+// a guest. Only the host process writes here; nothing in this package trusts guest input.
+package evidence
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+)
+
+// Event is one normalised observation. The field names follow the common event schema of the
+// product specification (v0.3 §13); Seq, Prev and Hash make the log tamper-evident.
+type Event struct {
+	Seq      int64          `json:"seq"`
+	ID       string         `json:"event_id"`
+	RunID    string         `json:"session_id"`
+	Phase    string         `json:"phase,omitempty"` // "baseline" or "artifact"
+	Scenario string         `json:"scenario_id,omitempty"`
+	Time     time.Time      `json:"timestamp"`
+	Source   string         `json:"source"`
+	Type     string         `json:"event_type"`
+	Actor    map[string]any `json:"actor,omitempty"`
+	Target   map[string]any `json:"target,omitempty"`
+	Outcome  string         `json:"outcome,omitempty"`
+	Data     map[string]any `json:"data,omitempty"`
+	Prev     string         `json:"prev"`
+	Hash     string         `json:"hash"`
+}
+
+// Outcomes. They keep "the sample tried" apart from "it happened", as the specification requires.
+const (
+	OutcomeObserved  = "observed"  // seen happening inside the guest
+	OutcomeSimulated = "simulated" // answered by the gateway with a synthetic response
+	OutcomeBlocked   = "blocked"   // refused by policy
+	OutcomeAllowed   = "allowed"   // crossed the boundary with permission (inference)
+)
+
+// digest is the hash of the record with its own Hash field empty.
+func (e Event) digest() (string, error) {
+	e.Hash = ""
+	b, err := json.Marshal(e)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// EventLog appends events to a JSONL file, chaining each record to the one before.
+type EventLog struct {
+	mu    sync.Mutex
+	f     *os.File
+	w     *bufio.Writer
+	runID string
+	seq   int64
+	head  string
+}
+
+// CreateEventLog starts a new log. It refuses to overwrite an existing one.
+func CreateEventLog(path, runID string) (*EventLog, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	return &EventLog{f: f, w: bufio.NewWriter(f), runID: runID}, nil
+}
+
+// Append stamps the event with its sequence number, identifiers and chain hashes, writes it,
+// and returns the stamped copy.
+// canonical turns a caller's map, whatever Go types it holds, into the generic form it will
+// have when the record is read back. The hash is computed over that form, so a record
+// verifies the same way in memory and from disk.
+func canonical(m map[string]any) (map[string]any, error) {
+	if len(m) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	return out, json.Unmarshal(b, &out)
+}
+
+func (l *EventLog) Append(e Event) (Event, error) {
+	var err error
+	if e.Actor, err = canonical(e.Actor); err != nil {
+		return Event{}, err
+	}
+	if e.Target, err = canonical(e.Target); err != nil {
+		return Event{}, err
+	}
+	if e.Data, err = canonical(e.Data); err != nil {
+		return Event{}, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.seq++
+	e.Seq = l.seq
+	e.ID = fmt.Sprintf("evt-%06d", l.seq)
+	e.RunID = l.runID
+	if e.Time.IsZero() {
+		e.Time = time.Now().UTC()
+	}
+	e.Prev = l.head
+	h, err := e.digest()
+	if err != nil {
+		l.seq--
+		return Event{}, err
+	}
+	e.Hash = h
+	b, err := json.Marshal(e)
+	if err != nil {
+		l.seq--
+		return Event{}, err
+	}
+	if _, err := l.w.Write(append(b, '\n')); err != nil {
+		return Event{}, err
+	}
+	l.head = h
+	return e, nil
+}
+
+// Head returns the hash of the most recent record, or "" for an empty log.
+func (l *EventLog) Head() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.head
+}
+
+// Flush pushes buffered records to the file.
+func (l *EventLog) Flush() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Flush()
+}
+
+// Close flushes and closes the log.
+func (l *EventLog) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.w.Flush(); err != nil {
+		l.f.Close()
+		return err
+	}
+	return l.f.Close()
+}
+
+// ReadEventLog reads a log and verifies its chain: sequence numbers are contiguous, each
+// record's hash matches its content, and each record points at the one before it.
+func ReadEventLog(path string) ([]Event, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []Event
+	prev := ""
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		if len(sc.Bytes()) == 0 {
+			continue
+		}
+		var e Event
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+			return nil, fmt.Errorf("event log: record %d: %w", len(out)+1, err)
+		}
+		if e.Seq != int64(len(out)+1) {
+			return nil, fmt.Errorf("event log: record %d has sequence %d (a record was removed or reordered)", len(out)+1, e.Seq)
+		}
+		if e.Prev != prev {
+			return nil, fmt.Errorf("event log: record %d does not chain to the record before it", e.Seq)
+		}
+		want, err := e.digest()
+		if err != nil {
+			return nil, err
+		}
+		if e.Hash != want {
+			return nil, fmt.Errorf("event log: record %d was modified (hash mismatch)", e.Seq)
+		}
+		prev = e.Hash
+		out = append(out, e)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+var errNotRegular = errors.New("not a regular file")

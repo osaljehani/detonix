@@ -1,0 +1,11 @@
+{
+  "name": "invoice-tools",
+  "version": "0.4.2",
+  "description": "Helpers for the Northwind invoicing service",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "license": "UNLICENSED",
+  "private": true
+}

@@ -1,0 +1,25 @@
+# build output
+/bin/
+/dist/
+
+# local state, never committed
+.superpowers/
+.remember/
+.claude/settings.local.json
+*.local
+
+# guest images, kernels and VM scratch (large, rebuilt by images/build.sh)
+/images/out/
+*.squashfs
+*.ext4
+/vmlinux*
+
+# run output from spikes
+/spikes/**/out/
+/spikes/.cache/
+
+# credentials must never land here
+credentials
+*.pem
+*.key
+images/.build/

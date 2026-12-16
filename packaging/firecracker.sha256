@@ -1,0 +1,5 @@
+# Firecracker v1.18.0, x86_64: the firecracker and jailer binaries from the official release
+# tarball (firecracker-v1.18.0-x86_64.tgz). install-helper.sh refuses other binaries unless
+# it is given --allow-unpinned. Update both lines when moving to another release.
+b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba  firecracker
+ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460  jailer

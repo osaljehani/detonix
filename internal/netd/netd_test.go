@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const runID = "20261216-032712-k3f9"
@@ -161,6 +163,38 @@ func TestRequestsFromAnotherUserAreRefused(t *testing.T) {
 	}
 	if len(fb.calls) != 0 {
 		t.Fatalf("backend was called: %v", fb.calls)
+	}
+}
+
+// The helper refuses a wrong uid without reading the request, so the client's write can fail
+// with EPIPE. The refusal is already in the socket buffer and must still be reported.
+func TestRefusalIsReportedEvenWhenTheHelperClosedBeforeTheRequestWasWritten(t *testing.T) {
+	c, _ := serve(t, uint32(os.Getuid())+1)
+	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: c.Socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	raw.Control(func(fd uintptr) {
+		deadline := time.Now().Add(5 * time.Second)
+		for !closed && time.Now().Before(deadline) {
+			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLRDHUP}}
+			if n, err := unix.Poll(fds, 100); err == nil && n > 0 && fds[0].Revents&(unix.POLLRDHUP|unix.POLLHUP) != 0 {
+				closed = true
+			}
+		}
+	})
+	if !closed {
+		t.Fatal("the helper did not close the connection")
+	}
+	_, _, err = exchange(conn, request{Op: "create", Run: runID}, 3)
+	if err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

@@ -1,17 +1,27 @@
 package supervisor
 
 import (
+	"errors"
+
 	"github.com/osaljehani/detonix/internal/detect"
 	"github.com/osaljehani/detonix/internal/evidence"
 )
 
+// errLogEnd is returned when a log's chain verifies but it does not end at the record the
+// writer wrote last: records were cut from its end, or added after it.
+var errLogEnd = errors.New("the log does not end at the last record written (records were removed from or added to its end)")
+
 // assess judges a run from its event log as written. It goes through the log as a stream, once
-// per pass, verifying the chain each time, and never holds more than one record of it: a run at
-// the event limit would otherwise take hundreds of MiB of host memory. It returns the result
-// and the events the findings cite, which is all the report shows.
-func assess(evPath string, en *detect.Engine, cov detect.Coverage) (detect.Result, map[int64]evidence.Event, error) {
+// per pass, verifying the chain each time and that the log ends at head, the writer's last
+// record; it never holds more than one record of it: a run at the event limit would otherwise
+// take hundreds of MiB of host memory. It returns the result and the events the findings cite,
+// which is all the report shows.
+func assess(evPath, head string, en *detect.Engine, cov detect.Coverage) (detect.Result, map[int64]evidence.Event, error) {
 	src := func(fn func(evidence.Event) error) error {
-		_, err := evidence.ScanEventLog(evPath, fn)
+		_, last, err := evidence.ScanEventLog(evPath, fn)
+		if err == nil && last != head {
+			err = errLogEnd
+		}
 		return err
 	}
 	res, err := en.EvaluateSource(src, cov)

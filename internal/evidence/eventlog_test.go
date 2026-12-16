@@ -115,7 +115,7 @@ func TestScanEventLogVisitsRecordsInOrderOneAtATime(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.jsonl")
 	writeEvents(t, path, 5)
 	var seqs []int64
-	n, err := ScanEventLog(path, func(e Event) error {
+	n, _, err := ScanEventLog(path, func(e Event) error {
 		seqs = append(seqs, e.Seq)
 		return nil
 	})
@@ -134,7 +134,7 @@ func TestScanEventLogStopsAtTheCallersError(t *testing.T) {
 	writeEvents(t, path, 5)
 	stop := errors.New("stop")
 	calls := 0
-	_, err := ScanEventLog(path, func(e Event) error {
+	_, _, err := ScanEventLog(path, func(e Event) error {
 		calls++
 		if e.Seq == 2 {
 			return stop
@@ -151,7 +151,28 @@ func TestScanEventLogRejectsAnEditedRecord(t *testing.T) {
 	writeEvents(t, path, 3)
 	b, _ := os.ReadFile(path)
 	os.WriteFile(path, []byte(strings.Replace(string(b), `"pid":2`, `"pid":999`, 1)), 0o644)
-	if _, err := ScanEventLog(path, func(Event) error { return nil }); err == nil {
+	if _, _, err := ScanEventLog(path, func(Event) error { return nil }); err == nil {
 		t.Fatal("edited record was accepted")
+	}
+}
+
+// A chain that verifies can still be missing its last records. The hash of the last record read
+// tells a reader that knows the writer's head whether the log ends where it was written.
+func TestScanEventLogReturnsTheHashOfTheLastRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	l, _ := CreateEventLog(path, "run-1")
+	for i := 0; i < 3; i++ {
+		l.Append(Event{Source: "sensor", Type: "exec"})
+	}
+	head := l.Head()
+	l.Close()
+	if _, got, err := ScanEventLog(path, func(Event) error { return nil }); err != nil || got != head {
+		t.Fatalf("head %q err %v, want %q", got, err, head)
+	}
+	b, _ := os.ReadFile(path)
+	lines := strings.SplitAfter(string(b), "\n")
+	os.WriteFile(path, []byte(lines[0]+lines[1]), 0o644)
+	if n, got, err := ScanEventLog(path, func(Event) error { return nil }); err != nil || n != 2 || got == head {
+		t.Fatalf("truncated log: n %d head %q err %v", n, got, err)
 	}
 }

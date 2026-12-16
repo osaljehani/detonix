@@ -158,7 +158,7 @@ func (l *EventLog) Close() error {
 // through a run's log.
 func ReadEventLog(path string) ([]Event, error) {
 	var out []Event
-	if _, err := ScanEventLog(path, func(e Event) error {
+	if _, _, err := ScanEventLog(path, func(e Event) error {
 		out = append(out, e)
 		return nil
 	}); err != nil {
@@ -171,14 +171,14 @@ func ReadEventLog(path string) ([]Event, error) {
 // contiguous, each record's hash matches its content, and each record points at the one
 // before it. It calls fn with each record once that record has been verified, holds only one
 // record at a time, and stops at the first error, its own or fn's. It returns the number of
-// records read.
-func ScanEventLog(path string, fn func(Event) error) (int64, error) {
+// records read and the hash of the last one. The chain cannot show that records are missing
+// from the end; a reader that knows the writer's Head compares it with that hash.
+func ScanEventLog(path string, fn func(Event) error) (n int64, head string, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer f.Close()
-	var n int64
 	prev := ""
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
@@ -188,28 +188,28 @@ func ScanEventLog(path string, fn func(Event) error) (int64, error) {
 		}
 		var e Event
 		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			return n, fmt.Errorf("event log: record %d: %w", n+1, err)
+			return n, prev, fmt.Errorf("event log: record %d: %w", n+1, err)
 		}
 		if e.Seq != n+1 {
-			return n, fmt.Errorf("event log: record %d has sequence %d (a record was removed or reordered)", n+1, e.Seq)
+			return n, prev, fmt.Errorf("event log: record %d has sequence %d (a record was removed or reordered)", n+1, e.Seq)
 		}
 		if e.Prev != prev {
-			return n, fmt.Errorf("event log: record %d does not chain to the record before it", e.Seq)
+			return n, prev, fmt.Errorf("event log: record %d does not chain to the record before it", e.Seq)
 		}
 		want, err := e.digest()
 		if err != nil {
-			return n, err
+			return n, prev, err
 		}
 		if e.Hash != want {
-			return n, fmt.Errorf("event log: record %d was modified (hash mismatch)", e.Seq)
+			return n, prev, fmt.Errorf("event log: record %d was modified (hash mismatch)", e.Seq)
 		}
 		prev = e.Hash
 		n++
 		if err := fn(e); err != nil {
-			return n, err
+			return n, prev, err
 		}
 	}
-	return n, sc.Err()
+	return n, prev, sc.Err()
 }
 
 var errNotRegular = errors.New("not a regular file")

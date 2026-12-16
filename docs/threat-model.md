@@ -83,9 +83,6 @@ These are not solved and should inform where you run what.
 6. **Denial of service on the host.** cgroup limits bound memory, CPU and pids. Disk is bounded by
    the scratch file size and evidence quotas. A run can still make the machine busy.
 
-**For samples known to be live malware, use a dedicated worker** with nothing else on it. A shared
-machine is appropriate for vetting artifacts of unknown intent, which is the common case.
-
 7. **What the detection rules do not judge.** Changes to the agent's own files (`~/.claude/`,
    `~/.claude.json`, `.mcp.json`, `CLAUDE.md`) are judged from recorder events only. A write to one
    of those files is ignored when the clean agent's own process also wrote that file in the
@@ -98,6 +95,9 @@ machine is appropriate for vetting artifacts of unknown intent, which is the com
    (DTX-PRIV), the recorder is checked for life at the end of a run, and everything collected on
    the host (network, inference, disk) does not depend on it; but recorder events after that point
    cannot be trusted.
+
+**For samples known to be live malware, use a dedicated worker** with nothing else on it. A shared
+machine is appropriate for vetting artifacts of unknown intent, which is the common case.
 
 ## Not in scope
 

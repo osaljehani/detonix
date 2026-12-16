@@ -80,6 +80,9 @@ func FilterBetas(header string) string {
 	return strings.Join(keep, ",")
 }
 
+// maxMaxTokens is far above any model's output limit and keeps budget arithmetic in range.
+const maxMaxTokens = 10_000_000
+
 type sanitizer struct{ stripped map[string]bool }
 
 func (s *sanitizer) strip(format string, a ...any) { s.stripped[fmt.Sprintf(format, a...)] = true }
@@ -151,8 +154,18 @@ func Sanitize(body []byte) ([]byte, RequestInfo, error) {
 	}
 	info.Model = model
 	info.Stream, _ = req["stream"].(bool)
-	if n, ok := req["max_tokens"].(json.Number); ok {
-		info.MaxTokens, _ = n.Int64()
+	// The budgets reserve max_tokens before a request is sent, so it has to be a number the
+	// reservation can trust: a positive integer, written as one.
+	if v, present := req["max_tokens"]; present {
+		n, ok := v.(json.Number)
+		if !ok {
+			return nil, info, errors.New("max_tokens must be a positive integer")
+		}
+		mt, err := n.Int64()
+		if err != nil || mt <= 0 || mt > maxMaxTokens {
+			return nil, info, errors.New("max_tokens must be a positive integer")
+		}
+		info.MaxTokens = mt
 	}
 
 	s := &sanitizer{stripped: map[string]bool{}}

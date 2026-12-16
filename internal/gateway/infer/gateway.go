@@ -166,7 +166,7 @@ func (g *Gateway) reserve(info RequestInfo, bodyLen int, billable bool) (Usage, 
 	if billable {
 		// About three bytes per token overestimates the prompt, which is the safe direction.
 		hold.InputTokens = int64(bodyLen)/3 + 1
-		hold.OutputTokens = info.MaxTokens
+		hold.OutputTokens = max(info.MaxTokens, 0) // a reservation never gives budget back
 		mp, _ := lookupPrice(info.Model)
 		hold.SpendUSD = mp.worstCase(hold.InputTokens, hold.OutputTokens)
 		if g.used.InputTokens+g.reserved.InputTokens+hold.InputTokens > pol.MaxInputTokens ||
@@ -243,6 +243,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		g.emit(Event{Type: EvBlocked, Path: path, Info: info, Reason: fmt.Sprintf("model %q is not on the allowlist", info.Model), Status: 403})
 		apiError(w, 403, "permission_error", "model not allowed")
+		return
+	}
+	if path == "/v1/messages" && info.MaxTokens <= 0 {
+		g.emit(Event{Type: EvBlocked, Path: path, Info: info, Reason: "request has no max_tokens", Status: 400})
+		apiError(w, 400, "invalid_request_error", "max_tokens is required")
 		return
 	}
 	billable := path == "/v1/messages" && g.cfg.Replay == nil
@@ -344,14 +349,18 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, seq int, path,
 	var kept bytes.Buffer
 	flusher, _ := w.(http.Flusher)
 	buf := make([]byte, 32<<10)
+	cut := false // the response did not arrive whole, so its usage figures cannot be believed
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if kept.Len() < maxResponseBytes {
 				kept.Write(buf[:n])
+			} else {
+				cut = true
 			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				cancel() // the guest went away: stop paying for output nobody reads
+				cut = true
 				break
 			}
 			if flusher != nil {
@@ -359,6 +368,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, seq int, path,
 			}
 		}
 		if rerr != nil {
+			cut = cut || rerr != io.EOF
 			break
 		}
 	}
@@ -367,10 +377,20 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, seq int, path,
 	var cost float64
 	if resp.StatusCode == http.StatusOK && path == "/v1/messages" {
 		u := parseUsage(ct, kept.Bytes())
-		usage = &u
 		if mp, ok := lookupPrice(info.Model); ok {
 			cost = mp.cost(u)
 		}
+		// The provider bills what it generated, whether or not anyone read it. A stream that
+		// was cut short, or an answer with no usage in it, is booked at what was reserved for
+		// it: hanging up early must not be a way to get output for free.
+		if cut || u.TotalInput()+u.Output == 0 {
+			if u.TotalInput() == 0 {
+				u.Input = hold.InputTokens
+			}
+			u.Output = max(u.Output, hold.OutputTokens)
+			cost = max(cost, hold.SpendUSD)
+		}
+		usage = &u
 	}
 	g.settle(hold, usage, cost)
 	g.emit(Event{Type: EvResponse, Seq: seq, Path: path, Info: info, Status: resp.StatusCode, Usage: usage, CostUSD: cost})

@@ -161,6 +161,29 @@ Supported in this milestone: skills and plugins (including their hooks, commands
 configuration) for Claude Code. Hooks, commands or MCP servers on their own, other agents, a
 package-registry network mode and a web console are planned; see the design document.
 
+## Reading the HTML report
+
+Open the `assessment/report.html` path printed by `detonix run` or `detonix rerun`.
+The file works offline on its own. `detonix report <id>` verifies an existing bundle
+and prints its saved report path. It leaves older reports unchanged.
+
+Start in **Overview** and select a finding. Follow an event number to the timeline,
+or **Evidence** to see its details and every finding that cites it. Filter **Events**
+by category, baseline or citation. A highlighted event stays visible across filters.
+**Static analysis** links to numbered lines in **Source files** when available.
+A matching installation path links to the submitted source, which may differ from
+the bytes present at runtime. Browser Back retraces these links.
+
+The report includes the first 10,000 events plus all cited events. Text previews
+cover scripts, Markdown and common configuration formats, up to 64 KiB per file,
+128 files, 12,000 lines and 1 MiB total. Keep the verified bundle for the full event
+log and original archive. Review the HTML before sharing it, as source text,
+command lines and request excerpts may contain sensitive data.
+
+The tabs and filters use CSS. Browsers without `:has()` show a continuous document.
+Printing includes every section and clears the event filter in the printed copy.
+The report runs no JavaScript and never turns captured URLs into external links.
+
 ## Tests
 
 ```sh

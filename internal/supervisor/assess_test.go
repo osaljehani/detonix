@@ -12,6 +12,7 @@ import (
 
 	"github.com/osaljehani/detonix/internal/detect"
 	"github.com/osaljehani/detonix/internal/evidence"
+	"github.com/osaljehani/detonix/internal/report"
 	"github.com/osaljehani/detonix/rules"
 )
 
@@ -95,9 +96,19 @@ func TestAssessmentMemoryDoesNotGrowWithTheLog(t *testing.T) {
 			}
 		}
 	}()
-	res, cited, err := assess(path, head, en, detect.Coverage{Complete: true, ScenariosPlanned: 1, ScenariosRun: 1, Baseline: true, SensorOK: true})
+	var rep report.Report
+	seen := 0
+	cov := detect.Coverage{Complete: true, ScenariosPlanned: 1, ScenariosRun: 1, Baseline: true, SensorOK: true}
+	res, cited, err := assess(path, head, en, cov, func(e evidence.Event) {
+		seen++
+		rep.Observe(e)
+	})
 	close(done)
 	<-sampled
+	runtime.KeepAlive(rep)
+	if seen != n {
+		t.Fatalf("observed %d events, want %d", seen, n)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,13 +154,13 @@ func TestAssessmentRefusesALogWithRecordsCutFromTheEnd(t *testing.T) {
 	head := l.Head()
 	l.Close()
 	en, _ := rules.Default()
-	if _, _, err := assess(path, head, en, detect.Coverage{}); err != nil {
+	if _, _, err := assess(path, head, en, detect.Coverage{}, nil); err != nil {
 		t.Fatalf("intact log: %v", err)
 	}
 	b, _ := os.ReadFile(path)
 	lines := strings.SplitAfter(string(b), "\n")
 	os.WriteFile(path, []byte(lines[0]+lines[1]), 0o644)
-	if _, _, err := assess(path, head, en, detect.Coverage{}); err == nil || !strings.Contains(err.Error(), "end") {
+	if _, _, err := assess(path, head, en, detect.Coverage{}, nil); err == nil || !strings.Contains(err.Error(), "end") {
 		t.Fatalf("truncated log accepted: err = %v", err)
 	}
 }

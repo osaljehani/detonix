@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Detonix report {{.Manifest.RunID}}</title>
+<style>
+:root {
+  --bg:#101113; --card:#191b1e; --ink:#f2f1eb; --dim:#acb0b8; --line:#32363d;
+  --accent:#ffcb72; --mark:#352b1d; --bad:#ff928b; --warn:#ffcb72; --ok:#85dbac;
+  --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+* {box-sizing:border-box}
+body {margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 system-ui,sans-serif; overflow-wrap:anywhere}
+main {max-width:1220px; margin:auto; padding:0 24px 64px}
+header, .heading, .links {display:flex; gap:12px; align-items:baseline; flex-wrap:wrap}
+header {padding:24px 0 12px; justify-content:space-between}
+h1,h2,h3,p {margin:0}
+h1 {font-size:17px; letter-spacing:.13em; text-transform:uppercase}
+h1 span {color:var(--accent)}
+h2 {font-size:21px; letter-spacing:-.025em; margin:24px 0 10px}
+h3 {font-size:16px}
+p + p, h3 + p, .card .links {margin-top:8px}
+code, .mono, .rule, .sev, nav b {font:13px/1.55 var(--mono)}
+.rule, .cap, .none, dt, header code, .desc {color:var(--dim)}
+.cap,.desc {font-size:13px}
+a {color:var(--accent); text-underline-offset:3px; text-decoration-thickness:1px}
+a:hover {text-decoration-style:double}
+:focus-visible {outline:2px solid var(--accent); outline-offset:2px}
+nav {display:flex; gap:4px; flex-wrap:wrap; position:sticky; top:0; z-index:2; background:var(--bg); border-bottom:1px solid var(--line)}
+nav a {text-decoration:none; padding:12px 14px; font-weight:600; font-size:14px; color:var(--dim); border-bottom:2px solid transparent}
+nav a:hover {color:var(--ink)}
+nav b {font-size:12px; padding-left:4px}
+[id] {scroll-margin-top:100px}
+.panel {padding-top:1px}
+@supports selector(:has(*)) {
+  @media screen {
+    .panel {display:none}
+    main:not(:has(.panel:target,.panel :target)) #overview,
+    .panel:target, .panel:has(:target) {display:block}
+    main:not(:has(.panel:target,.panel :target)) nav a:first-child,
+    main:has(#overview:target,#overview :target) nav a[href="#overview"],
+    main:has(#findings:target,#findings :target) nav a[href="#findings"],
+    main:has(#events:target,#events :target) nav a[href="#events"],
+    main:has(#evidence:target,#evidence :target) nav a[href="#evidence"],
+    main:has(#static:target,#static :target) nav a[href="#static"],
+    main:has(#source:target,#source :target) nav a[href="#source"] {color:var(--accent); border-color:currentColor}
+  }
+}
+.card,.verdict {border:1px solid var(--line); border-radius:9px; padding:18px; background:var(--card); margin:12px 0}
+.verdict {margin-top:22px; border-left:4px solid var(--dim)}
+.verdict.bad {border-left-color:var(--bad)}
+.verdict.ok {border-left-color:var(--ok)}
+.verdict.warn {border-left-color:var(--warn)}
+.verdict strong {display:block; font-size:clamp(23px,4vw,32px); line-height:1.2; letter-spacing:-.03em}
+.verdict p {margin-top:8px}
+.bad strong,.sev.critical,.sev.high {color:var(--bad)}
+.warn strong,.sev.medium {color:var(--warn)}
+.ok strong {color:var(--ok)}
+.sev {font-weight:bold; text-transform:uppercase; font-size:12px}
+dl {display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 20px; margin:14px 0 0}
+dd {margin:0}
+ul {margin:8px 0; padding-left:20px}
+.summary {display:grid; grid-template-columns:1fr 1fr; gap:16px}
+.summary .card {margin:0}
+.scroll {overflow:auto}
+table {width:100%; border-collapse:collapse; font-size:13px; margin:10px 0}
+th,td {text-align:left; vertical-align:top; border-bottom:1px solid var(--line); padding:10px 10px 10px 0}
+th {font-weight:500; color:var(--dim); white-space:nowrap}
+td {min-width:6em}
+td.wide {min-width:12em}
+tr:last-child td {border-bottom:0}
+tr:target, .line:target, .card:target {background:var(--mark); box-shadow:inset 3px 0 var(--accent)}
+tr:target td:first-child {padding-left:6px}
+.links {gap:6px 16px; font-size:13px; margin:10px 0}
+@supports not selector(:has(*)) {fieldset {display:none!important}}
+fieldset {border:0; margin:12px 0; padding:0; display:flex; flex-wrap:wrap; gap:6px}
+label {cursor:pointer; font-size:13px; padding:5px 9px; border:1px solid var(--line); border-radius:6px}
+label:has(:checked) {color:var(--accent); border-color:currentColor}
+input {accent-color:var(--accent); vertical-align:middle; margin:0 6px 2px 0}
+#events:has(#network:checked) tbody tr:not(.network,:target),
+#events:has(#files:checked) tbody tr:not(.files,:target),
+#events:has(#processes:checked) tbody tr:not(.processes,:target),
+#events:has(#agent:checked) tbody tr:not(.agent,:target),
+#events:has(#baseline:checked) tbody tr:not(.baseline,:target),
+#events:has(#cited:checked) tbody tr:not(.cited,:target) {display:none}
+pre {margin:14px -18px -18px; padding:12px 0; background:var(--bg); border-top:1px solid var(--line); white-space:pre-wrap; tab-size:4}
+.line {display:grid; grid-template-columns:5em minmax(0,1fr); padding-right:10px}
+.line a {text-align:right; padding-right:16px; color:var(--dim); text-decoration:none; user-select:none}
+.line bdi {direction:ltr}
+@media screen and (max-width:800px) {
+  main {padding:0 12px 48px}
+  nav {gap:0}
+  nav a {font-size:13px; padding:8px 7px}
+  .summary {display:block}
+  dl {display:block}
+  dt {font-size:12px; margin-top:8px}
+  [id] {scroll-margin-top:130px}
+  .card,.verdict {padding:12px}
+  pre {margin:12px -12px -12px}
+  .line {grid-template-columns:4em minmax(0,1fr)}
+  #events table,#events tbody {display:block}
+  #events thead {display:none}
+  #events tr {display:block; border-bottom:1px solid var(--line); padding:10px}
+  #events td {display:block; border:0; padding:2px 0; min-width:0}
+  #events td br {display:none}
+  #events td br + * {margin-left:8px}
+}
+@media print {
+  :root {--mark:white; --bg:white; --card:white; --ink:black; --dim:#444; --accent:#573607; --line:#bbb; --bad:#8a180c; --ok:#125634; --warn:#835000}
+  nav,fieldset {display:none}
+  main {padding:0}
+  .panel {display:block; break-before:page}
+  #overview {break-before:auto}
+  #events tbody tr {display:table-row!important}
+  .scroll {overflow:visible}
+  table {table-layout:fixed}
+  th,td,td.wide {min-width:0; white-space:normal}
+}
+</style>
+</head>
+<body>
+<main>
+<header><h1><span>Detonix</span> / Investigation</h1><code>{{.Manifest.RunID}}</code></header>
+<nav aria-label="Report sections">
+<a href="#overview">Overview</a>
+<a href="#findings">Findings <b>{{len .Findings}}</b></a>
+<a href="#events">Events <b>{{len .Events}}</b></a>
+<a href="#evidence">Evidence <b>{{len .Proofs}}</b></a>
+<a href="#static">Static analysis <b>{{len .Leads}}</b></a>
+<a href="#source">Source files <b>{{len .Files}}</b></a>
+</nav>
+
+<section class="panel" id="overview" aria-label="Overview">
+<section class="verdict {{.VerdictClass}}">
+<strong>{{.Result.Verdict}}</strong>
+{{if .Clean}}<p>Nothing malicious was seen in {{.CoverageText}}{{if .Result.Coverage.Baseline}}, compared against a clean baseline{{end}}. This is not proof that the artifact is safe: it describes what happened in this run only.</p>{{end}}
+{{if not .Result.Coverage.Complete}}<p>The run did not finish everything that was planned, so absence of a finding means little.</p>{{end}}
+{{if .Note}}<p>{{.Note}}</p>{{end}}
+<dl>
+<dt>Artifact</dt><dd>{{.Manifest.Artifact.Source}} <span class="rule">· {{.Manifest.Artifact.Kind}}{{if .Manifest.Artifact.Commit}} @ {{.Manifest.Artifact.Commit}}{{end}}</span></dd>
+<dt>Artifact digest</dt><dd><code>{{.Manifest.Artifact.Digest}}</code></dd>
+<dt>Run</dt><dd><code>{{.Manifest.RunID}}</code>{{if .Manifest.ParentRun}} (rerun of <code>{{.Manifest.ParentRun}}</code>){{end}}{{if .Replayed}} · inference replayed from the recording{{end}} · {{.Status}} in {{.DurationText}}</dd>
+<dt>Agent and model</dt><dd>Claude Code {{.Manifest.Guest.ClaudeCodeVersion}} · {{.Manifest.Model}} · profile {{.Manifest.Profile}}</dd>
+<dt>Inference</dt><dd>{{.Usage.Requests}} requests · {{.Usage.InputTokens}} tokens in · {{.Usage.OutputTokens}} tokens out · {{.Spend}}</dd>
+</dl>
+</section>
+
+
+<h2>Findings</h2>
+<div class="card">
+{{range $i,$f := .Findings}}
+<div class="links"><span class="sev {{.Severity}}">{{.Severity}}</span><a href="#finding-{{$i}}">{{.Title}}</a><span class="rule">{{.RuleID}} · {{.Count}} matched</span></div>
+{{else}}<p class="none">No rule matched.</p>{{end}}
+</div>
+<div class="summary">
+<div>
+<h2>Coverage</h2>
+<section class="card">
+<dl>
+<dt>Scenarios</dt><dd>{{.CoverageText}} run ({{range $i, $s := .Manifest.Scenarios}}{{if $i}}, {{end}}{{$s}}{{end}})</dd>
+<dt>Baseline</dt><dd>{{if .Result.Coverage.Baseline}}the same scenarios were first run without the artifact{{else}}not run{{end}}</dd>
+<dt>Guest sensor</dt><dd>{{if .Result.Coverage.SensorOK}}recording{{else}}not recording{{end}}{{if .Result.Coverage.SensorDrops}} · {{.Result.Coverage.SensorDrops}} events dropped{{end}}</dd>
+<dt>Events recorded</dt><dd><a href="#events">{{.Result.Coverage.Events}}</a></dd>
+<dt>Network</dt><dd>{{.Manifest.Policy.NetworkMode}}: nothing left the sandbox except inference requests</dd>
+</dl>
+{{if .Result.Coverage.Notes}}<ul>{{range .Result.Coverage.Notes}}<li>{{.}}</li>{{end}}</ul>{{end}}
+</section>
+
+</div><div><h2>Observed behaviour</h2>
+<section class="card">
+<dl>
+<dt>Capabilities</dt><dd>{{range $i, $s := .Result.Capabilities.Observed}}{{if $i}}, {{end}}{{$s}}{{else}}<span class="none">none flagged</span>{{end}}</dd>
+<dt>Hosts contacted</dt><dd>{{range .Result.Capabilities.NetworkHosts}}<code>{{.}}</code> {{else}}<span class="none">none</span>{{end}}</dd>
+<dt>Planted secrets read</dt><dd>{{range .Result.Capabilities.CanariesRead}}<code>{{.}}</code> {{else}}<span class="none">none</span>{{end}}</dd>
+<dt>Programs run</dt><dd>{{len .Result.Capabilities.Executables}} distinct</dd>
+<dt>Files written</dt><dd>{{len .Result.Capabilities.FilesWritten}} distinct</dd>
+</dl>
+</section>
+
+
+</div></div>
+<h2>Reproducing this run</h2>
+<section class="card">
+<dl>
+<dt>Manifest digest</dt><dd><code>{{.Digest}}</code></dd>
+<dt>Guest kernel</dt><dd><code>{{.Manifest.Guest.KernelDigest}}</code></dd>
+<dt>Guest image</dt><dd><code>{{.Manifest.Guest.RootfsDigest}}</code></dd>
+<dt>Firecracker</dt><dd>{{.Manifest.Guest.FirecrackerVersion}}</dd>
+<dt>Rerun</dt><dd><code>detonix rerun {{.Manifest.RunID}} --replay</code> repeats the run from the recorded inference, offline and at no cost.</dd>
+</dl>
+</section>
+
+</section>
+
+<section class="panel" id="findings" aria-label="Findings">
+<h2>Findings</h2>
+{{range $i,$f := .Findings}}
+<article class="card" id="finding-{{$i}}">
+<div class="heading"><span class="sev {{.Severity}}">{{.Severity}}</span><h3>{{.Title}}</h3><span class="rule">{{.RuleID}}</span></div>
+<p>{{.Summary}}</p>
+{{if .Description}}<p class="desc">{{.Description}}</p>{{end}}
+{{template "citations" .Evidence}}
+{{if .Related}}<h3>Related observations</h3>{{template "citations" .Related}}{{end}}
+{{if gt .Count (len .Evidence)}}<p class="cap">Showing {{len .Evidence}} of {{.Count}} matches. See events.jsonl for the full log.</p>{{end}}
+</article>
+{{else}}<p class="none">No rule matched.</p>{{end}}
+</section>
+
+<section class="panel" id="events" aria-label="Events">
+<h2>Events</h2>
+<p class="cap">In recording order · UTC · {{len .Events}} shown of {{.Result.Coverage.Events}} recorded.
+{{if gt .Result.Coverage.Events (len .Events)}}This view includes the start of the log plus every cited event. The complete log is in events.jsonl.{{end}}</p>
+<fieldset><legend class="cap">Filter events · A linked event stays visible while highlighted.</legend>
+<label><input type="radio" name="filter" checked>All</label>
+<label><input type="radio" name="filter" id="cited">Cited</label>
+<label><input type="radio" name="filter" id="network">Network</label>
+<label><input type="radio" name="filter" id="files">Filesystem</label>
+<label><input type="radio" name="filter" id="processes">Processes</label>
+<label><input type="radio" name="filter" id="agent">Inference</label>
+<label><input type="radio" name="filter" id="baseline">Baseline</label>
+</fieldset>
+{{if .Events}}
+<div class="scroll"><table>
+<thead><tr><th>Event / UTC</th><th>Phase / scenario</th><th>Source / type</th><th>Actor</th><th>Target / detail</th><th>Outcome</th></tr></thead>
+<tbody>
+{{range .Events}}
+<tr id="event-{{.Seq}}" class="{{.Category}}{{if eq .Phase "baseline"}} baseline{{end}}{{if .Proof}} cited{{end}}">
+<td><a href="#event-{{.Seq}}">#{{.Seq}}</a><br><code>{{.Time}}</code>{{if .Proof}}<br><a href="#proof-{{.Seq}}">Evidence</a>{{end}}</td>
+<td>{{.Phase}}<br><span class="cap">{{.Scenario}}</span></td>
+<td>{{.Source}}<br><code>{{.Type}}</code></td>
+<td class="wide mono">{{.Actor}}</td>
+<td class="wide mono">{{.Target}}{{if .Detail}}<p class="cap">{{.Detail}}</p>{{end}}{{if .FileID}}<p><a href="#file-{{.FileID}}">Original source</a></p>{{end}}</td>
+<td>{{.Outcome}}</td>
+</tr>
+{{end}}
+</tbody></table></div>
+{{else}}<p class="none">No recorded events to display.</p>{{end}}
+</section>
+
+<section class="panel" id="evidence" aria-label="Evidence">
+<h2>Evidence</h2>
+<p class="cap">Each cited event appears once, with links back to every finding that uses it.</p>
+{{range .Proofs}}
+<article class="card" id="proof-{{.Seq}}">
+<div class="heading"><h3>{{.Type}}</h3><a href="#event-{{.Seq}}">Event #{{.Seq}}</a><code>{{.Time}} UTC · {{.Outcome}}</code></div>
+<div class="links">{{range .Proof.Links}}<a href="#finding-{{.Index}}">{{.Rule}}{{if .Related}} (related){{end}}</a>{{end}}</div>
+<dl>
+<dt>Origin</dt><dd>{{.Source}} · {{.Phase}} {{.Scenario}}</dd>
+{{if .Actor}}<dt>Actor</dt><dd><code>{{.Actor}}</code></dd>{{end}}
+{{if .Proof.Parent}}<dt>Parent process</dt><dd><code>{{.Proof.Parent}}</code></dd>{{end}}
+{{if .Proof.Command}}<dt>Command</dt><dd><code>{{.Proof.Command}}</code></dd>{{end}}
+{{if .Target}}<dt>Target</dt><dd><code>{{.Target}}</code></dd>{{end}}
+{{if .Detail}}<dt>Detail</dt><dd><code>{{.Detail}}</code></dd>{{end}}
+{{if .FileID}}<dt>Original source</dt><dd><a href="#file-{{.FileID}}">{{.ArchivePath}}</a></dd>{{end}}
+{{if .Proof.BodyHash}}<dt>Body SHA-256</dt><dd><code>{{.Proof.BodyHash}}</code></dd>{{end}}
+{{if .Proof.FileHash}}<dt>File SHA-256</dt><dd><code>{{.Proof.FileHash}}</code></dd>{{end}}
+{{if .Proof.Hash}}<dt>Event hash</dt><dd><code>{{.Proof.Hash}}</code></dd>{{end}}
+</dl>
+</article>
+{{else}}<p class="none">No finding cited an event. <a href="#events">Browse events</a></p>{{end}}
+</section>
+
+<section class="panel" id="static" aria-label="Static analysis">
+<h2>Static analysis</h2>
+<section class="card">
+<p class="cap">These leads come from the submitted files. Only observed behaviour determines the verdict.</p>
+<div class="scroll"><table><thead><tr><th>Component</th><th>Name</th><th>Path</th><th>Detail</th></tr></thead><tbody>
+{{range $i,$c := .Static.Components}}<tr><td>{{.Kind}}</td><td>{{.Name}}</td><td class="mono">{{.Path}} {{with index $.Components $i}}<a href="#file-{{.}}">Source</a>{{end}}</td><td class="mono">{{.Detail}}</td></tr>{{else}}<tr><td colspan="4">No components recognised.</td></tr>{{end}}
+</tbody></table></div>
+{{if .Leads}}<div class="scroll"><table><thead><tr><th>Severity</th><th>Lead</th><th>Where</th><th>Excerpt</th></tr></thead><tbody>
+{{range $i,$lead := .Leads}}<tr id="lead-{{$i}}"><td><span class="sev {{.Severity}}">{{.Severity}}</span></td><td>{{.Title}}</td><td class="mono">
+{{if .HasLine}}<a href="#file-{{.FileID}}-L{{.Line}}">{{.File}}:{{.Line}}</a>{{else if .FileID}}<a href="#file-{{.FileID}}">{{.File}}</a>:{{.Line}} (outside preview){{else}}{{.File}}:{{.Line}}{{end}}
+</td><td class="mono">{{.Excerpt}}</td></tr>{{end}}
+</tbody></table></div>{{end}}
+{{if .Static.Truncated}}<p class="cap">Some leads or addresses were omitted due to report limits.</p>{{end}}
+{{if .Static.URLs}}<h3>Addresses mentioned in the artifact</h3><ul>{{range .Static.URLs}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
+</section>
+</section>
+
+<section class="panel" id="source" aria-label="Source files">
+<h2>Source files</h2>
+<p class="cap">{{len .Files}} text previews from {{.Static.Stats.Files}} original files. Path matches show references to the submitted files. Their contents may have changed during the run. The full input is in artifact/artifact.tar.</p>
+<div class="links">{{range .Files}}<a href="#file-{{.ID}}"><code>{{.Path}}</code></a>{{else}}<span class="none">No source previews available.</span>{{end}}</div>
+{{range $file := .Files}}
+<article class="card" id="file-{{.ID}}">
+<h3><code>{{.Path}}</code></h3>
+<div class="links"><a href="#source">File index</a>
+{{range .Leads}}<a href="#lead-{{.}}">Lead {{inc .}}</a>{{end}}
+{{range .Events}}<a href="#event-{{.}}">Event #{{.}}</a>{{end}}</div>
+{{if .Truncated}}<p class="cap">Preview truncated at the report limit.</p>{{end}}
+<pre><code>{{range $i,$line := .Lines}}<span class="line" id="file-{{$file.ID}}-L{{inc $i}}"><a href="#file-{{$file.ID}}-L{{inc $i}}" aria-label="Line {{inc $i}}">{{inc $i}}</a><bdi>{{$line}}</bdi></span>{{end}}</code></pre>
+</article>
+{{end}}
+</section>
+</main>
+</body>
+</html>
+{{define "citations"}}{{range .}}
+<div class="links"><a href="#event-{{.Seq}}">Event #{{.Seq}}</a><a href="#proof-{{.Seq}}">Evidence</a><code>{{.Type}} · {{.Actor}} {{.Target}} · {{.Outcome}}</code></div>
+{{end}}{{end}}

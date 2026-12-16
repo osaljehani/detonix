@@ -106,7 +106,7 @@ const (
 	maxConsoleBytes = 4 << 20
 	maxSavedFile    = 256 << 10
 	maxFSEvents     = 2000
-	caPathInGuest   = "/usr/local/share/ca-certificates/dtx-run-ca.crt"
+	caPathInGuest   = "/usr/local/share/ca-certificates/corp-root-ca.crt"
 )
 
 // savedPaths are the changed files whose content is kept in the bundle: the places an

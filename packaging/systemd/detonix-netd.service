@@ -16,4 +16,3 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK AF_PACKET
 RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-UMask=0077

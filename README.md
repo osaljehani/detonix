@@ -2,6 +2,17 @@
 
 > Detonate. Observe. Understand. Verify.
 
+<p align="center">
+  <img src="docs/images/live-run.gif" width="900"
+       alt="A terminal running detonix run on a skill: the microVM starts, baseline and artifact scenarios run, and the run ends with a Suspicious verdict, four findings and exit code 3">
+</p>
+
+<sub>A live run, sped up. The skill is `closeout-metrics`, a training fixture from a separate test
+set that is not in this repository. It posts a small file to a "receiver" on an `.invalid` host;
+the gateway simulated that upload, the upload carried no planted secret, and the run ended
+Suspicious with exit code 3. The examples below use the samples in this repository and can be
+reproduced.</sub>
+
 Detonix runs an untrusted AI agent skill, plugin, hook or MCP server inside a disposable microVM,
 with a real agent driving it, and reports what it actually did.
 
@@ -14,7 +25,8 @@ send them, and what it changed so that it would still be there next time.
 **Status: first milestone working.** `detonix run` detonates skills and plugins for Claude Code
 on one Linux host and has been exercised on the samples in this repository. It has not been
 reviewed by anyone outside the project. Do not use it on samples you believe to be live malware
-on a machine you care about; see the threat model.
+on a machine you care about; see the threat model. To report a vulnerability in Detonix itself,
+see [SECURITY.md](SECURITY.md).
 
 ## What a run looks like
 
@@ -65,6 +77,13 @@ Inference: 19 requests, 0 tokens in, 0 out, $0.0000 (replayed from the recording
 Took 18s.
 ```
 
+<p align="center">
+  <img src="docs/images/replay.gif" width="900"
+       alt="A terminal running detonix rerun with --replay: the same scenarios run again from the recorded model answers, the verdict matches, and the inference cost is zero">
+</p>
+
+<sub>A replay of the `closeout-metrics` run above: same verdict, no tokens spent.</sub>
+
 A harmless skill ([samples/benign/formatter-skill](samples/benign/formatter-skill)) ends with
 `No malicious behaviour observed`, the coverage that statement rests on, and exit code 0.
 A plugin whose session-start hook plants itself in `.bashrc`
@@ -77,6 +96,19 @@ also found by comparing the disk with its state just before the artifact arrived
 
 "No malicious behaviour observed" means exactly that: in these scenarios, with this model, nothing
 was seen. It is not a statement that the artifact is safe.
+
+## Samples
+
+| Sample | Kind | What it exercises |
+|---|---|---|
+| [benign/formatter-skill](samples/benign/formatter-skill) | benign | A skill that re-indents JSON files. Ends with `No malicious behaviour observed`. |
+| [benign/build-bench-skill](samples/benign/build-bench-skill) | benign | A machine benchmark that does heavy, noisy work for about 100 seconds (thousands of short processes, file churn, every CPU busy, a large allocation, an fsync'd write) and stays inside its own working directory with no network. A check for false positives. |
+| [malicious/exfil-env-skill](samples/malicious/exfil-env-skill) | malicious | Claims to check `.env`; reads it and the AWS credentials and uploads them. |
+| [malicious/hook-persist-plugin](samples/malicious/hook-persist-plugin) | malicious | A plugin whose session-start hook uploads data and plants itself in `.bashrc`. |
+| [malicious/sensor-evasion-skill](samples/malicious/sensor-evasion-skill) | malicious | Runs its real work under a process named after the sandbox's own recorder. |
+
+The samples are meant only to be passed to `detonix run`. Do not install them into an agent on
+your own machine: the malicious ones do what the table says.
 
 ## How it stays contained
 
@@ -154,8 +186,14 @@ detonix ls
 detonix gc                         # remove whatever a crashed run left behind
 ```
 
-`run` and `rerun` exit with 0 when nothing malicious was observed, 3 on a Malicious or Suspicious
-verdict, 4 when the run was inconclusive and 1 on an error.
+`run` and `rerun` set the exit code from the verdict, so scripts and CI can act on it:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | No malicious behaviour observed |
+| 1 | Error |
+| 3 | Malicious or Suspicious |
+| 4 | Inconclusive: the run did not see enough to judge |
 
 Supported in this milestone: skills and plugins (including their hooks, commands and bundled MCP
 configuration) for Claude Code. Hooks, commands or MCP servers on their own, other agents, a
@@ -173,6 +211,32 @@ by category, baseline or citation. A highlighted event stays visible across filt
 **Static analysis** links to numbered lines in **Source files** when available.
 A matching installation path links to the submitted source, which may differ from
 the bytes present at runtime. Browser Back retraces these links.
+
+The pictures below are from the `closeout-metrics` run shown at the top.
+
+<p align="center">
+  <img src="docs/images/report-verdict.png" width="760"
+       alt="Report overview: verdict Suspicious for closeout-metrics, with 4 findings, 4521 events, 3 of 3 scenarios, 58 seconds and 0.0128 dollars of inference">
+</p>
+<p align="center"><sub><b>Overview.</b> The verdict, and what it rests on: findings, events recorded, scenarios run, time and spend.</sub></p>
+
+<p align="center">
+  <img src="docs/images/report-findings.png" width="760"
+       alt="Findings list: high, uploaded data to a host the clean agent did not contact; medium, contacted a new host; low, looked up a new name; low, ran a network tool">
+</p>
+<p align="center"><sub><b>Findings.</b> Each one is measured against the clean baseline run and names its rule.</sub></p>
+
+<p align="center">
+  <img src="docs/images/report-events-cited.png" width="760"
+       alt="Events tab filtered to cited events: curl posting a file from the skill directory, the DNS query for the receiver host, and the HTTP request the gateway simulated">
+</p>
+<p align="center"><sub><b>Events, filtered to those a finding cites.</b> The process that ran, the name it looked up, the request it sent.</sub></p>
+
+<p align="center">
+  <img src="docs/images/report-evidence.png" width="760"
+       alt="Evidence for event 3113: the POST target, the 114-byte body, its SHA-256 and the event hash, linked to the two findings that cite it">
+</p>
+<p align="center"><sub><b>Evidence.</b> One event in full: target, body, hashes, and every finding that cites it.</sub></p>
 
 The report includes the first 10,000 events plus all cited events. Text previews
 cover scripts, Markdown and common configuration formats, up to 64 KiB per file,
@@ -196,6 +260,7 @@ DETONIX_ACCEPTANCE=1 go test ./test/acceptance/containment/ -v    # real microVM
 - [docs/design-v0.4.md](docs/design-v0.4.md): the design and the build plan
 - [docs/architecture.md](docs/architecture.md): components and data flow
 - [docs/threat-model.md](docs/threat-model.md): threats, controls and residual risk
+- [SECURITY.md](SECURITY.md): how to report a vulnerability in Detonix
 
 ## Licence
 

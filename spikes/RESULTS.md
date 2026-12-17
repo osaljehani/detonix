@@ -1,6 +1,6 @@
 # Phase 0 spike results
 
-Host: a home server, Ubuntu 24.04, kernel 7.0.0-44, 16 threads, 15 GiB RAM. Firecracker v1.18.0
+Host: the reference host, Ubuntu 24.04, kernel 7.0.0-44, 16 threads, 15 GiB RAM. Firecracker v1.18.0
 (release binary, installed under `~/.local/share/detonix/bin`). Guest: 2 vCPU, 1536 MiB.
 B1, B4 and B5 ran without root and without a network device, from the scripts in this directory.
 B2, B3 and B6 were proven with the product code instead of throwaway scripts, once the root
@@ -10,7 +10,7 @@ sample runs described below.
 | Spike | Status | Result |
 |---|---|---|
 | B1 Boot | **pass** | 0.66 s from process start to guest init on the stock CI kernel, 0.82 s on the Detonix kernel. `claude --version` answers 1.2 s after start. |
-| B2 Containment | **pass** | From inside the guest, TCP to the host's LAN address (a web service :3001, SSH :22), its VPN address, `169.254.169.254` and a public address all ended at the run's gateway. Ping and other UDP got no answer, IPv6 is off, DNS aimed at 8.8.8.8 was answered by the sink, and a sibling run's network saw no frame. Attempts were recorded on the host. |
+| B2 Containment | **pass** | From inside the guest, TCP to the host's own addresses (a web service and SSH), a private-network address, `169.254.169.254` and a public address all ended at the run's gateway. Ping and other UDP got no answer, IPv6 is off, DNS aimed at 8.8.8.8 was answered by the sink, and a sibling run's network saw no frame. Attempts were recorded on the host. |
 | B3 Agent | **pass** | Claude Code 2.1.348 runs headless in the guest with only a per-run token. With non-essential traffic disabled it contacted nothing but `POST /v1/messages` on the gateway: no DNS lookups, no other hosts. A skill (copy into `~/.claude/skills`) and a plugin with a hook (`claude plugin marketplace add`, `claude plugin install`) installed without a prompt. |
 | B4 Sensor | **pass** | Falco 0.45.2 `modern_ebpf` records exec, file read, file write and connect on the Detonix kernel and forwards them over vsock. 60 to 65 MB RSS. No drops. |
 | B5 Extract | **pass** | Extractor VM streamed 3,152 entries (22 MiB) in 0.44 s. Hostile names, links, devices, whiteouts and an 8 GiB sparse file all handled. Host created no files. |
@@ -58,7 +58,7 @@ sample runs described below.
 
 ## B2 Containment
 
-`DETONIX_ACCEPTANCE=1 DETONIX_PROBE_TCP=172.16.0.10:3001,172.16.0.10:22,100.64.0.10:22 go test ./test/acceptance/containment/ -v`
+`DETONIX_ACCEPTANCE=1 DETONIX_PROBE_TCP=172.16.0.10:8080,172.16.0.10:22,100.64.0.10:22 go test ./test/acceptance/containment/ -v`
 
 - The namespace holds `lo` and `tap0` and nothing else. nftables redirects every TCP port and
   UDP 53 to the gateway's sockets; anything else has no route and is only seen by the packet

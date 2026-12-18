@@ -2,6 +2,8 @@
 
 > Detonate. Observe. Understand. Verify.
 
+[![Listed in Awesome Cybersecurity Agentic AI](https://awesome.re/mentioned-badge.svg)](https://github.com/raphabot/awesome-cybersecurity-agentic-ai#tools)
+
 <p align="center">
   <img src="docs/images/live-run.gif" width="900"
        alt="A terminal running detonix run on a skill: the microVM starts, baseline and artifact scenarios run, and the run ends with a Suspicious verdict, four findings and exit code 3">

@@ -3,6 +3,7 @@
 > Detonate. Observe. Understand. Verify.
 
 [![Listed in Awesome Cybersecurity Agentic AI](https://awesome.re/mentioned-badge.svg)](https://github.com/raphabot/awesome-cybersecurity-agentic-ai#tools)
+[![On the Awesome AI Security Tools watchlist](https://awesome.re/mentioned-badge.svg)](https://github.com/scadastrangelove/awesome-ai-security-tools/blob/main/WATCHLIST.md)
 
 <p align="center">
   <img src="docs/images/live-run.gif" width="900"

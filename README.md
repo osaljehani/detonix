@@ -136,6 +136,28 @@ See [docs/threat-model.md](docs/threat-model.md) for what this does and does not
 
 ## Install
 
+### From a release
+
+Each [release](https://github.com/osaljehani/detonix/releases) carries `detonix` and
+`detonix-netd` for linux/amd64, a `SHA256SUMS` file and a build provenance attestation signed by
+the release workflow. Check both before you install anything as root:
+
+```sh
+ver=0.1.0
+gh release download "v$ver" -R osaljehani/detonix
+sha256sum -c SHA256SUMS
+gh attestation verify "detonix_${ver}_linux_amd64.tar.gz" -R osaljehani/detonix
+tar -xzf "detonix_${ver}_linux_amd64.tar.gz" && cd "detonix_${ver}_linux_amd64"
+```
+
+The tarball holds `bin/`, `packaging/`, the licence and this README. The guest kernel, the guest
+image and `detonix-guest` are not in it, so you still need the source at the same tag to build
+them (`git clone --branch "v$ver" https://github.com/osaljehani/detonix`). From there, follow the steps below, skipping the first `go build` line and running
+`packaging/install-helper.sh` from the extracted directory, so that it installs the released
+`bin/detonix-netd`.
+
+### From source
+
 ```sh
 go build -o bin/ ./cmd/detonix ./cmd/detonix-netd
 # Firecracker and the jailer: release binaries in ~/.local/share/detonix/bin

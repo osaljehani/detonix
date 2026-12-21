@@ -5,8 +5,13 @@ Thank you for taking the time to report one.
 
 ## Supported versions
 
-Detonix has not reached 1.0. Only the `main` branch is supported; fixes land there and nowhere
-else.
+Detonix has not reached 1.0. Security fixes land on `main` and ship in the next release of the
+latest minor version; older versions get no fixes.
+
+| Version | Supported |
+|---|---|
+| 0.1.x | Yes |
+| `main` | Yes |
 
 ## Reporting a vulnerability
 
@@ -19,7 +24,7 @@ vulnerability.
 
 Include what you can of:
 
-- the Detonix commit you tested,
+- the Detonix version (`detonix version`) or commit you tested,
 - the host (distribution, kernel, Firecracker version),
 - the artifact or steps that reproduce the problem, ideally a minimal sample,
 - what you expected and what happened.

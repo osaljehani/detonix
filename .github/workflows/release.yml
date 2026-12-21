@@ -1,0 +1,74 @@
+name: release
+
+# Pushing a tag v<version> builds detonix and detonix-netd for linux/amd64, attests their build
+# provenance and publishes a GitHub release whose notes are the matching CHANGELOG.md section.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # create the release
+      id-token: write      # sign the provenance attestation
+      attestations: write  # store it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check the tag and the changelog
+        run: |
+          case "$GITHUB_REF_NAME" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "tag $GITHUB_REF_NAME is not v<major>.<minor>.<patch>" >&2; exit 1 ;;
+          esac
+          ver="${GITHUB_REF_NAME#v}"
+          awk -v ver="$ver" '
+            index($0, "## [" ver "]") == 1 { on = 1; next }
+            on && /^## \[/ { exit }
+            on && /^\[[^]]*\]: / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has no section for $ver" >&2; exit 1
+          fi
+
+      - run: go vet ./...
+      - run: go test ./...
+
+      - name: Build and package
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          name="detonix_${ver}_linux_amd64"
+          mkdir -p "dist/$name/bin"
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
+            -ldflags "-s -w -X github.com/osaljehani/detonix/internal/cli.Version=$GITHUB_REF_NAME" \
+            -o "dist/$name/bin/" ./cmd/detonix ./cmd/detonix-netd
+          cp -R LICENSE README.md CHANGELOG.md packaging "dist/$name/"
+          # The same inputs give the same tarball: fixed order, owner and time.
+          mtime="$(git log -1 --format=%cI)"
+          tar -C dist --sort=name --owner=0 --group=0 --numeric-owner --mtime="$mtime" \
+            -cf - "$name" | gzip -n -9 > "dist/$name.tar.gz"
+          (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS && cat SHA256SUMS)
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Detonix $ver" --notes-file notes.md \
+            "dist/detonix_${ver}_linux_amd64.tar.gz" dist/SHA256SUMS

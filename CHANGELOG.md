@@ -23,8 +23,12 @@ line, the run directory layout or the report.
 
 ### Fixed
 
-- Copying the workspace back from the guest now fails when the guest's `tar` fails, instead of
-  copying part of it.
+- When the guest's `tar` fails while the workspace is copied back, the adapter now reports the
+  failure instead of exiting as if the copy were complete.
+- The CI summary step fails unless every scenario ran to exit in the guest exactly once with
+  the recorder running, since the bench scores an adapter failure as blocked.
+- The adapter's log also redacts error text and DNS names, and writes the bench's world as
+  `$BENCH_ROOT`.
 
 ## [0.1.1] – 2026-12-21
 

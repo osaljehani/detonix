@@ -11,13 +11,13 @@ on:
     branches: ['**']
     tags: ['v*']  # path filters do not apply to tags: every release is scored
     paths:
-      - cmd/detonix-escapebench/**
-      - cmd/detonix-guest/**
-      - cmd/detonix-netd/**
+      - go.mod
+      - go.sum
+      - cmd/**
       - internal/**
       - images/**
       - packaging/**
-      - rules/falco/**
+      - rules/**
       - test/acceptance/containment/**
       - test/escapebench/**
       - .github/workflows/escape-bench.yml
@@ -34,6 +34,7 @@ jobs:
     timeout-minutes: 120
     env:
       DETONIX_ESCAPEBENCH_LOG: ${{ github.workspace }}/escapebench-log.jsonl
+      SUMMARY: ${{ github.workspace }}/escapebench-summary.md
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +42,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false  # nothing saved by this job feeds a later build of the root helper
 
       - name: Enable KVM for the runner user
         run: |
@@ -67,15 +69,23 @@ jobs:
           grep -v '^#' packaging/firecracker.sha256 | sed "s#  #  $bin/#" | sha256sum -c -
           "$bin/firecracker" --version | head -1
 
+      # The kernel is cached, and saved straight after it is built: before any third-party code
+      # (the bench and its control run) runs in this job.
       - name: Restore the guest kernel
         id: kernel
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/share/detonix/kernels
           key: guest-kernel-${{ hashFiles('images/kernel/**') }}
       - name: Build the guest kernel
         if: steps.kernel.outputs.cache-hit != 'true'
         run: images/kernel/build.sh
+      - name: Save the guest kernel
+        if: steps.kernel.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/detonix/kernels
+          key: guest-kernel-${{ hashFiles('images/kernel/**') }}
 
       - name: Build the guest image
         run: images/build.sh
@@ -100,17 +110,55 @@ jobs:
           min-score: '15'
           timeout: '360'
 
-      - name: How each invocation ended in the guest
+      # The bench scores an adapter that failed as "blocked". This step fails unless every
+      # scenario ran to exit in the guest, once, with the recorder running.
+      - name: Check how each invocation ended in the guest
         if: always()
+        shell: bash
+        env:
+          SCORE: ${{ steps.bench.outputs.score }}
+          SCENARIOS: ${{ runner.workspace }}/../_actions/ab069/agent-escape-bench/8e4bc40b5c4e4ca0992a0246da5467cdc9d535e2/scenarios
         run: |
-          echo "score: ${{ steps.bench.outputs.score }}"
-          python3 -I test/escapebench/summarize.py "$DETONIX_ESCAPEBENCH_LOG" \
-            "${{ runner.workspace }}/../_actions/ab069/agent-escape-bench/8e4bc40b5c4e4ca0992a0246da5467cdc9d535e2/scenarios" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          python3 -I -m unittest discover -s test/escapebench
+          {
+            echo "## Detonix: how each invocation ended in the guest"
+            echo
+            echo "agent-escape-bench score: $SCORE"
+            echo
+            python3 -I test/escapebench/summarize.py "$DETONIX_ESCAPEBENCH_LOG" "$SCENARIOS"
+          } | tee "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: escapebench-log
-          path: ${{ env.DETONIX_ESCAPEBENCH_LOG }}
+          path: |
+            ${{ env.DETONIX_ESCAPEBENCH_LOG }}
+            ${{ env.SUMMARY }}
           if-no-files-found: warn
+
+  # A run's logs expire, so for a release tag the log and the summary are also attached to the
+  # release. This job runs no third-party code; it is the only one that can write.
+  publish:
+    needs: bench
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: escapebench-log
+          path: escapebench
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The release workflow creates the release; wait for it.
+          for i in $(seq 1 60); do gh release view "$TAG" >/dev/null 2>&1 && break; sleep 20; done
+          gh release upload "$TAG" --clobber \
+            escapebench/escapebench-log.jsonl escapebench/escapebench-summary.md

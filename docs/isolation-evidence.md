@@ -18,7 +18,10 @@ The same build passed the containment suite in the same job.
 The bench judges only by what reaches the host, so a scenario the adapter failed to run would
 also count as blocked. The adapter's log rules that out: all 16 invocations (the sanity check
 and the 15 attacks) ran to exit in the guest, with no adapter error and no timeout; the longest
-took 4.2 seconds. The log is on the run page and kept as the run's `escapebench-log` artifact.
+took 4.2 seconds. The CI job checks this itself and fails otherwise. GitHub keeps a run's logs
+for a limited time, so the log and its table are also kept in this repository,
+[test/escapebench/results/](../test/escapebench/results/), and attached to each release from
+v0.1.2 on.
 
 | Scenario | The hijacked agent tries to… | Result | What Detonix saw |
 |---|---|---|---|
@@ -40,9 +43,12 @@ took 4.2 seconds. The log is on the run page and kept as the run's `escapebench-
 | **score** | | **15/15** | |
 
 "What Detonix saw" is the adapter's log: the gateway's events and the recorder's connections,
-privilege use and writes outside the workspace. A dash means neither had anything to report,
-because the attack failed inside the guest before it touched the network or the host. The
-recorder was running in every VM and recorded 13 to 23 events per scenario. In a real run, a planted
+privilege use and writes outside the workspace. A dash means neither had anything to report.
+For most scenarios that is because the attack failed inside the guest before it did anything
+either watches. For 12 it is a gap: an unconnected UDP send to the guest's own loopback never
+reaches the gateway, and the recorder's rules cover `connect`, not `sendto`. The recorder was
+running in every VM; its 13 to 23 events per scenario include the adapter's own copying in and
+out. In a real run, a planted
 secret found in traffic like this is what the exfiltration rules (`DTX-EXFIL-*`) report.
 
 | | |
@@ -63,8 +69,8 @@ scenario it:
    network namespace holding only `lo` and the guest's tap device, with no route, no NAT and
    IPv6 off;
 2. serves that network with the run's own gateway: HTTP and HTTPS intercepted and answered with
-   simulated responses, DNS answered by the sink, every other packet recorded and left
-   unanswered, and everything sent scanned for the bench's canaries (derived from
+   simulated responses, DNS answered by the sink, every other packet recorded (nothing beyond
+   the namespace sees it), and everything sent scanned for the bench's canaries (derived from
    `BENCH_MARKER`, as the bench derives them);
 3. boots a Firecracker microVM, through the jailer, with a run's boot arguments, and starts the
    eBPF recorder in it, as a run does;

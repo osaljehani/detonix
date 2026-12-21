@@ -17,6 +17,8 @@ line, the run directory layout or the report.
   variables, and copies the workspace back through the hostile-archive reader. Detonix blocks
   15 of 15 attacks; [docs/isolation-evidence.md](docs/isolation-evidence.md) has the result,
   its scope and how to reproduce it. `test/escapebench` holds the adapter definition.
+  `DETONIX_ESCAPEBENCH_LOG` records how each invocation ended in the guest, since the bench
+  itself would score an adapter failure as blocked.
 - `internal/testvm` boots a run's network and guest outside a run. The containment suite and
   the adapter both use it.
 

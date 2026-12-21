@@ -15,7 +15,10 @@ tarball="$src/linux-$KVER.tar.xz"
 [ -f "$tarball" ] || curl -fsSL -o "$tarball" "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KVER.tar.xz"
 echo "$KSHA  $tarball" | sha256sum -c --quiet
 
-docker run --rm --network=bridge \
+# The fixed name prefix lets the host's Falco tell this build apart: every compiler and kernel
+# tool it runs comes from the container's writable layer, which Falco's "Drop and execute new
+# binary" rule otherwise reports, about 1,900 times per build.
+docker run --rm --network=bridge --name "detonix-kernel-build-$$" \
     -e KVER="$KVER" -e OWNER="$(id -u):$(id -g)" \
     -v "$src:/src:ro" -v "$here:/cfg:ro" -v "$work:/out" \
     debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 bash /cfg/build-inner.sh

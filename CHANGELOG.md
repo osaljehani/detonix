@@ -12,6 +12,8 @@ line, the run directory layout or the report.
 - The `escape-bench` workflow no longer runs on a weekly schedule. It still runs on version
   tags, on changes to the code it depends on, and by hand.
 - The README no longer carries an agent-escape-bench badge.
+- `images/kernel/build.sh` names its build container `detonix-kernel-build-<pid>`, so a host
+  Falco can allowlist the build without trusting every `debian` container.
 
 ## [0.1.2] – 2026-12-21
 

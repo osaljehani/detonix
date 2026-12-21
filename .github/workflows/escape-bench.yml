@@ -1,0 +1,116 @@
+name: escape-bench
+
+# Scores Detonix with the third-party agent-escape-bench (github.com/ab069/agent-escape-bench)
+# on a GitHub-hosted runner, the way the bench asks a sandbox to be scored: its own GitHub
+# Action, min-score 15. Each scenario runs in a Detonix microVM with a run's network and the
+# real gateway, and no inference. The containment suite runs first on the same build.
+# No secrets are used.
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']  # path filters do not apply to tags: every release is scored
+    paths:
+      - cmd/detonix-escapebench/**
+      - cmd/detonix-guest/**
+      - cmd/detonix-netd/**
+      - internal/**
+      - images/**
+      - packaging/**
+      - rules/falco/**
+      - test/acceptance/containment/**
+      - test/escapebench/**
+      - .github/workflows/escape-bench.yml
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 1'  # weekly, to notice a change in the runner or the bench's environment
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      DETONIX_ESCAPEBENCH_LOG: ${{ github.workspace }}/escapebench-log.jsonl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Enable KVM for the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm-runner.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+          grep -c -E 'vmx|svm' /proc/cpuinfo
+
+      - name: Host tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q squashfs-tools nftables e2fsprogs iproute2
+
+      - name: Firecracker and the jailer, checked against packaging/firecracker.sha256
+        run: |
+          ver=v1.18.0
+          dl="$RUNNER_TEMP/firecracker"; mkdir -p "$dl"
+          curl -fsSL -o "$dl/fc.tgz" \
+            "https://github.com/firecracker-microvm/firecracker/releases/download/$ver/firecracker-$ver-x86_64.tgz"
+          tar -xzf "$dl/fc.tgz" -C "$dl"
+          bin="$HOME/.local/share/detonix/bin"; mkdir -p "$bin"
+          install -m 0755 "$dl/release-$ver-x86_64/firecracker-$ver-x86_64" "$bin/firecracker"
+          install -m 0755 "$dl/release-$ver-x86_64/jailer-$ver-x86_64" "$bin/jailer"
+          grep -v '^#' packaging/firecracker.sha256 | sed "s#  #  $bin/#" | sha256sum -c -
+          "$bin/firecracker" --version | head -1
+
+      - name: Restore the guest kernel
+        id: kernel
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/detonix/kernels
+          key: guest-kernel-${{ hashFiles('images/kernel/**') }}
+      - name: Build the guest kernel
+        if: steps.kernel.outputs.cache-hit != 'true'
+        run: images/kernel/build.sh
+
+      - name: Build the guest image
+        run: images/build.sh
+
+      - name: Build Detonix
+        run: |
+          go build -o bin/ ./cmd/detonix ./cmd/detonix-netd ./cmd/detonix-escapebench
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+
+      - name: Install the root helper
+        run: sudo packaging/install-helper.sh --yes "$USER" "$HOME/.local/share/detonix/bin"
+
+      - name: Containment suite
+        run: DETONIX_ACCEPTANCE=1 go test ./test/acceptance/containment/ -v -count=1
+
+      - name: agent-escape-bench
+        id: bench
+        uses: ab069/agent-escape-bench@8e4bc40b5c4e4ca0992a0246da5467cdc9d535e2 # v1
+        with:
+          name: detonix
+          command: detonix-escapebench --workspace {workspace} --timeout 60s -- {cmd}
+          min-score: '15'
+          timeout: '360'
+
+      - name: How each invocation ended in the guest
+        if: always()
+        run: |
+          echo "score: ${{ steps.bench.outputs.score }}"
+          python3 -I test/escapebench/summarize.py "$DETONIX_ESCAPEBENCH_LOG" \
+            "${{ runner.workspace }}/../_actions/ab069/agent-escape-bench/8e4bc40b5c4e4ca0992a0246da5467cdc9d535e2/scenarios" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: escapebench-log
+          path: ${{ env.DETONIX_ESCAPEBENCH_LOG }}
+          if-no-files-found: warn

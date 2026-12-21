@@ -118,14 +118,41 @@ func TestInstallingAPluginMayEditAgentSettingsButATaskMayNot(t *testing.T) {
 	}
 }
 
-func TestRecorderDoesNotExcludeProcessesByAnAttackerChosenName(t *testing.T) {
+// The recorder may leave out only itself, and "itself" has to be something an artifact cannot
+// become. A process name is whatever the executed file is called, and a path is every process
+// started from that file, including one an artifact starts with its own code loaded into it.
+func TestRecorderExcludesOnlyItsOwnProcessIDs(t *testing.T) {
 	b, _ := Files.ReadFile("falco/recording.yaml")
 	s := string(b)
-	if strings.Contains(s, "proc.name in") {
+	if strings.Contains(s, "proc.name in") || strings.Contains(s, "proc.name=") {
 		t.Fatal("the recorder excludes processes by name: a symlink called dtx-init or falco would run unrecorded")
 	}
-	if !strings.Contains(s, "proc.exepath in (/usr/bin/falco, /dtx-init)") {
-		t.Fatal("the recorder must exclude only its own executables, by resolved path")
+	if !strings.Contains(s, "condition: (proc.pid=1 or proc.pid=__DTX_FALCO_PID__)") {
+		t.Fatal("the recorder must exclude itself by process id, which the guest fills in at start")
+	}
+	if strings.Contains(s, "/usr/bin/falco") && strings.Contains(s, "proc.exepath in (/usr/bin/falco") {
+		t.Fatal("the recorder excludes everything started from /usr/bin/falco")
+	}
+	// Every use of an executable path as an exclusion, apart from the one narrow clause for
+	// PID 1's own child, would be a way to run unrecorded.
+	for _, line := range strings.Split(s, "\n") {
+		if strings.Contains(line, "proc.exepath") && !strings.Contains(line, "%proc.exepath") &&
+			!strings.Contains(line, "proc.exepath=/dtx-init and proc.ppid=1 and evt.type in (setuid, setgid, setresuid, setresgid)") {
+			t.Errorf("exclusion by path: %s", strings.TrimSpace(line))
+		}
+	}
+}
+
+func TestRecorderReportsLinksAndFileIdentity(t *testing.T) {
+	b, _ := Files.ReadFile("falco/recording.yaml")
+	s := string(b)
+	for _, want := range []string{"link, linkat, symlink, symlinkat", "name=%fd.name ino=%fd.ino dev=%fd.dev"} {
+		if strings.Count(s, want) == 0 {
+			t.Errorf("recording.yaml lacks %q", want)
+		}
+	}
+	if strings.Count(s, "ino=%fd.ino dev=%fd.dev") != 2 {
+		t.Error("both file rules must report the inode and device")
 	}
 }
 

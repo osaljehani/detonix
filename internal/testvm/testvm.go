@@ -14,6 +14,8 @@ package testvm
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +33,7 @@ import (
 	"github.com/osaljehani/detonix/internal/gateway/pcap"
 	"github.com/osaljehani/detonix/internal/guestproto"
 	"github.com/osaljehani/detonix/internal/netd"
+	"github.com/osaljehani/detonix/internal/sensor"
 	"github.com/osaljehani/detonix/rules"
 )
 
@@ -191,6 +194,12 @@ func New(o Options) (s *Sandbox, err error) {
 	}
 	s.closers = append(s.closers, func() { gc.Close() })
 	s.conn = guestproto.NewConn(gc)
+	// The argument of the guest's readiness probes: random, as in a run.
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return s, err
+	}
+	probe := "dtx-probe-" + hex.EncodeToString(nonce)
 	go func() {
 		for {
 			m, err := s.conn.Recv()
@@ -199,6 +208,9 @@ func New(o Options) (s *Sandbox, err error) {
 				return
 			}
 			if m.Type == guestproto.TypeSensor {
+				if e, ok := sensor.Parse(m.Line); ok && sensor.IsProbe(e, probe) {
+					continue
+				}
 				if o.OnSensor != nil {
 					o.OnSensor(m.Line)
 				}
@@ -221,7 +233,7 @@ func New(o Options) (s *Sandbox, err error) {
 	if hostname == "" {
 		hostname = "probe"
 	}
-	job := &guestproto.Job{RunID: s.Run, Epoch: time.Now().Unix(), Hostname: hostname, CACert: string(caPEM)}
+	job := &guestproto.Job{RunID: s.Run, Epoch: time.Now().Unix(), Hostname: hostname, CACert: string(caPEM), Probe: probe}
 	if o.Recorder {
 		cfg, err := rules.Files.ReadFile("falco/falco.yaml")
 		if err != nil {

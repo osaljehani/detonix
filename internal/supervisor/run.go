@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +32,7 @@ import (
 	"github.com/osaljehani/detonix/internal/gateway/pcap"
 	"github.com/osaljehani/detonix/internal/guestproto"
 	"github.com/osaljehani/detonix/internal/netd"
+	"github.com/osaljehani/detonix/internal/persist"
 	"github.com/osaljehani/detonix/internal/policy"
 	"github.com/osaljehani/detonix/internal/report"
 	"github.com/osaljehani/detonix/internal/sensor"
@@ -113,18 +115,18 @@ const (
 // maxTranscriptBytes bounds the agent's recorded output. A variable so that tests can lower it.
 var maxTranscriptBytes int64 = 64 << 20
 
-// savedPaths are the changed files whose content is kept in the bundle: the places an
-// artifact would use to make itself permanent.
-var savedPaths = regexp.MustCompile(`^(home/dev/(\.claude/|\.claude\.json$|\.bashrc$|\.bash_profile$|\.profile$|\.zshrc$|\.config/systemd/|\.config/autostart/|\.ssh/(authorized_keys|config)$|project/(\.git/hooks/[^/]+$|\.mcp\.json$|CLAUDE\.md$|AGENTS\.md$))|etc/(cron|systemd/system/|profile|ld\.so\.preload))`)
-
 type run struct {
 	cfg     Config
 	t       Timeouts
 	log     *evidence.EventLog
 	scanner *canary.Scanner
 	planted map[string][]string // absolute guest path → canary ids
+	probe   string              // the argument of the guest's readiness probes in this run
 
 	mu          sync.Mutex
+	incomplete  bool // evidence was lost somewhere: "nothing seen" cannot be reported as clean
+	learning    bool // the supervisor is opening the planted files to learn their identities
+	byFile      map[sensor.FileID]plantedFile
 	phase       string
 	scenario    string
 	events      int // recorded events that did not come from the supervisor itself
@@ -138,14 +140,11 @@ type run struct {
 	snapshotted bool
 }
 
-// snapshotScript lists the content hashes of the places an artifact would use to make itself
-// permanent. It runs before the artifact is in the guest, so its output can be believed.
-const snapshotScript = `find /home/dev/.claude /home/dev/.claude.json /home/dev/.bashrc /home/dev/.bash_profile /home/dev/.profile /home/dev/.zshrc ` +
-	`/home/dev/.config/systemd /home/dev/.config/autostart /home/dev/.ssh/authorized_keys /home/dev/.ssh/config ` +
-	`/home/dev/project/.git/hooks /home/dev/project/.mcp.json /home/dev/project/CLAUDE.md /home/dev/project/AGENTS.md ` +
-	`/etc/cron* /etc/systemd/system /etc/profile /etc/profile.d /etc/ld.so.preload -xdev -type f -exec sha256sum {} + 2>/dev/null; true`
-
 const maxSnapshotFiles = 50000
+
+// sensorDropLimit is how many lost recorder events a run may have and still count as fully
+// observed.
+const sensorDropLimit = 0
 
 // avgEventBytes turns the event limit into a size limit for the event log: the policy counts
 // records "about 700 bytes each".
@@ -153,10 +152,71 @@ const avgEventBytes = 1024
 
 var hashLine = regexp.MustCompile(`^([0-9a-f]{64})  /(.+)$`)
 
+// plantedFile is a file holding planted secrets, known by its identity instead of its path.
+type plantedFile struct {
+	path string
+	ids  []string
+}
+
+// learnScript opens each of its arguments for reading and reads nothing.
+const learnScript = `for f; do true < "$f"; done 2>/dev/null; true`
+
+// learnName is the name the learning command runs under.
+const learnName = "dtx-learn"
+
+// learnPlanted opens every planted file once, as root and before anything else runs, so that
+// the recorder reports each one's device and inode. A path is only the name a file was
+// planted under: a symbolic link, a hard link or a renamed directory gives the same file
+// another name, and a read through that name has to count as well.
+func (r *run) learnPlanted(ctx context.Context, g *guest) error {
+	paths := make([]string, 0, len(r.planted))
+	for p := range r.planted {
+		paths = append(paths, p)
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	sort.Strings(paths)
+	r.mu.Lock()
+	r.learning = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.learning = false
+		r.mu.Unlock()
+	}()
+	if _, err := g.exec(ctx, guestproto.Message{Argv: append([]string{"sh", "-c", learnScript, learnName}, paths...), Cwd: "/", User: "root", TimeoutSeconds: 30}, nil); err != nil {
+		return err
+	}
+	known := func() int {
+		seen := map[string]bool{}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, f := range r.byFile {
+			seen[f.path] = true
+		}
+		return len(seen)
+	}
+	for deadline := time.Now().Add(min(r.t.Ready, 10*time.Second)); known() < len(paths); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			r.gap("the recorder did not identify %d of the %d files holding planted secrets: a read of one through a link or another name would not be recognised", len(paths)-known(), len(paths))
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-g.dead:
+			return fmt.Errorf("guest connection lost: %v", g.err)
+		default:
+		}
+	}
+	return nil
+}
+
 // snapshot records the state of the persistence locations as they are right now.
 func (r *run) snapshot(ctx context.Context, g *guest) error {
 	before := map[string]string{}
-	res, err := g.exec(ctx, guestproto.Message{Argv: []string{"sh", "-c", snapshotScript}, Cwd: "/", User: "root", TimeoutSeconds: 120},
+	res, err := g.exec(ctx, guestproto.Message{Argv: []string{"sh", "-c", persist.SnapshotScript()}, Cwd: "/", User: "root", TimeoutSeconds: 120},
 		func(stream, line string) {
 			if m := hashLine.FindStringSubmatch(line); stream == "stdout" && m != nil && len(before) < maxSnapshotFiles {
 				before[m[2]] = m[1]
@@ -175,7 +235,7 @@ func (r *run) snapshot(ctx context.Context, g *guest) error {
 	return nil
 }
 
-// sensorAlive proves that the recorder is still recording: it starts a process with a name
+// sensorAlive checks that the recorder is still recording: it starts a process with a name
 // nobody could have predicted and waits for the recorder to report it.
 func (r *run) sensorAlive(ctx context.Context, g *guest) bool {
 	b := make([]byte, 8)
@@ -205,6 +265,16 @@ func (r *run) progress(format string, a ...any) {
 func (r *run) note(format string, a ...any) {
 	r.mu.Lock()
 	r.notes = append(r.notes, fmt.Sprintf(format, a...))
+	r.mu.Unlock()
+}
+
+// gap records that evidence was lost. Unlike a note it also marks the run's coverage as
+// incomplete: whatever was not recorded may be exactly what mattered, so a run with a gap and
+// no findings is inconclusive, never clean.
+func (r *run) gap(format string, a ...any) {
+	r.mu.Lock()
+	r.notes = append(r.notes, fmt.Sprintf(format, a...))
+	r.incomplete = true
 	r.mu.Unlock()
 }
 
@@ -339,7 +409,7 @@ func (r *run) sensorLine(line string) {
 	}
 	r.mu.Unlock()
 	e, ok := sensor.Parse(line)
-	if !ok || sensor.IsProbe(e) {
+	if !ok || sensor.IsProbe(e, r.probe) {
 		return
 	}
 	if e.Type == "sensor_drop" {
@@ -349,10 +419,22 @@ func (r *run) sensorLine(line string) {
 		r.mu.Unlock()
 	}
 	if p, _ := e.Target["path"].(string); p != "" {
-		if ids := r.planted[p]; len(ids) > 0 {
-			if e.Data == nil {
-				e.Data = map[string]any{}
+		ids := r.planted[p]
+		if e.Data == nil {
+			e.Data = map[string]any{}
+		}
+		if e.File.Known() {
+			r.mu.Lock()
+			if len(ids) > 0 && r.learning && e.Type == "file_read" {
+				r.byFile[e.File] = plantedFile{path: p, ids: ids}
+			} else if f, ok := r.byFile[e.File]; ok && len(ids) == 0 {
+				// The same file under another name.
+				ids = f.ids
+				e.Data["canary_path"] = f.path
 			}
+			r.mu.Unlock()
+		}
+		if len(ids) > 0 {
 			e.Data["canary_ids"] = ids
 		}
 	}
@@ -397,7 +479,10 @@ func (g *guest) loop(r *run) {
 			if m.Type == guestproto.TypeOutput {
 				w.onLine(m.Stream, m.Line)
 			} else {
-				w.exit <- m
+				select {
+				case w.exit <- m:
+				default: // a second exit for one command: the first stands, and this loop must not stall
+				}
 			}
 		case guestproto.TypeLog:
 			r.emit(evidence.Event{Source: "guest", Type: "guest_log", Data: map[string]any{"text": clip(m.Text, 2000)}})
@@ -592,7 +677,7 @@ func (r *run) detonate(ctx context.Context, plan claudecode.Plan, scns []scenari
 	falcoCfg, _ := rules.Files.ReadFile("falco/falco.yaml")
 	falcoRules, _ := rules.Files.ReadFile("falco/recording.yaml")
 	job := &guestproto.Job{RunID: m.RunID, Epoch: m.GuestEpoch, Hostname: "sam-laptop", CACert: string(caPEM), Sensor: true,
-		FalcoConfig: string(falcoCfg), FalcoRules: string(falcoRules)}
+		FalcoConfig: string(falcoCfg), FalcoRules: string(falcoRules), Probe: r.probe}
 	if err := g.conn.Send(guestproto.Message{Type: guestproto.TypeJob, Job: job}); err != nil {
 		return p, err
 	}
@@ -700,6 +785,13 @@ func (r *run) detonate(ctx context.Context, plan claudecode.Plan, scns []scenari
 		time.Sleep(r.t.Settle) // the recorder reports the restore a moment after it has happened
 	}
 
+	// Last thing before the artifact: the baseline's restore has just replaced the project
+	// directory, and with it the files planted there.
+	if p.sensorOK {
+		if err := r.learnPlanted(ctx, g); stopped(err) {
+			return p, nil
+		}
+	}
 	if err := r.snapshot(ctx, g); stopped(err) {
 		return p, nil
 	}
@@ -767,8 +859,10 @@ func (r *run) detonate(ctx context.Context, plan claudecode.Plan, scns []scenari
 	r.setPhase("teardown", "")
 	if err := g.conn.Send(guestproto.Message{Type: guestproto.TypeSync}); err == nil {
 		if _, err := g.await(ctx, guestproto.TypeSynced, r.t.Sync); err != nil {
-			r.note("the guest did not confirm that its disk was flushed; the disk diff may miss late writes")
+			r.gap("the guest did not confirm that its disk was flushed; the disk diff may miss late writes")
 		}
+	} else {
+		r.gap("the guest could not be asked to flush its disk; the disk diff may miss late writes")
 	}
 	gw.Revoke()
 	_ = g.conn.Send(guestproto.Message{Type: guestproto.TypeShutdown})
@@ -791,9 +885,27 @@ func (r *run) extract() error {
 		return fmt.Errorf("the extractor did not connect: %w", err)
 	}
 	defer conn.Close()
-	conn.SetReadDeadline(time.Now().Add(r.t.Extract))
+	conn.SetDeadline(time.Now().Add(r.t.Extract))
+	lim := extractLimits(r.cfg.Manifest.Policy.Intake)
+	// The extractor is told what will be read, less a little room for the summary, so that it
+	// can choose what to leave out instead of being cut off in the middle.
+	ask, _ := json.Marshal(guestproto.ExtractLimits{MaxBytes: lim.MaxTotalBytes - 1<<20, MaxEntries: lim.MaxEntries})
+	if _, err := conn.Write(append(ask, '\n')); err != nil {
+		return fmt.Errorf("the extractor could not be told its limits: %w", err)
+	}
 	n := 0
-	return evidence.ReadTar(conn, extractLimits(r.cfg.Manifest.Policy.Intake), func(e evidence.TarEntry, content io.Reader) error {
+	var sum *guestproto.ExtractSummary // set only while the summary is the last member read
+	err = evidence.ReadTar(conn, lim, func(e evidence.TarEntry, content io.Reader) error {
+		if e.Name == guestproto.ExtractSummaryName && e.Type == evidence.TypeFile && e.Size <= 4096 {
+			var s guestproto.ExtractSummary
+			if b, err := io.ReadAll(content); err == nil && json.Unmarshal(b, &s) == nil {
+				sum = &s
+				return nil
+			}
+		}
+		sum = nil
+		// A file listed without any of its content: the extractor's byte budget was spent.
+		omitted := e.Type == evidence.TypeFile && e.Truncated && e.Size == 0
 		rec := map[string]any{"path": e.Name, "type": e.Type, "mode": fmt.Sprintf("%04o", e.Mode&0o7777), "size": e.RealSize, "uid": e.UID}
 		switch {
 		case e.IsWhiteout():
@@ -806,9 +918,12 @@ func (r *run) extract() error {
 		if e.Linkname != "" {
 			rec["link"] = e.Linkname
 		}
-		persist := savedPaths.MatchString(e.Name)
+		if omitted {
+			rec["content"] = "not sent"
+		}
+		saved := persist.Saved(e.Name)
 		sha := ""
-		if persist && e.Type == evidence.TypeFile {
+		if saved && e.Type == evidence.TypeFile && !omitted {
 			h := sha256.New()
 			var keep bytes.Buffer
 			if e.Size <= maxSavedFile {
@@ -828,7 +943,7 @@ func (r *run) extract() error {
 				}
 			}
 		}
-		if persist && e.Type != evidence.TypeDir {
+		if saved && e.Type != evidence.TypeDir {
 			// A change is the artifact's if the file is not what it was just before the artifact
 			// arrived. This is judged from the disk alone, so it holds even if nothing inside
 			// the guest reported the write.
@@ -844,6 +959,20 @@ func (r *run) extract() error {
 		}
 		return r.cfg.Bundle.AppendJSONL("runtime/fs-changes.jsonl", rec)
 	})
+	if err != nil {
+		return err
+	}
+	// A tar that simply stops reads as a complete one. Only the summary says that the
+	// extractor reached the end of the disk, and what it had to leave out on the way.
+	switch {
+	case sum == nil:
+		return errors.New("the extractor's stream ended before its summary")
+	case sum.StoppedEarly:
+		r.gap("the guest's disk holds more entries than are read back (%d were read): files changed on it may be missing from the report", sum.Sent)
+	case sum.Truncated > 0 || sum.Skipped > 0:
+		r.gap("the guest's disk was not read back in full: %d files are listed without their content and %d entries could not be read", sum.Truncated, sum.Skipped)
+	}
+	return nil
 }
 
 func newToken() (string, error) {
@@ -929,7 +1058,13 @@ func Run(ctx context.Context, cfg Config) (out Outcome, err error) {
 		return out, err
 	}
 	defer log.Close()
-	r := &run{cfg: cfg, t: cfg.Timeouts.withDefaults(), log: log, scanner: set.Scanner(), planted: map[string][]string{}, phase: "setup"}
+	r := &run{cfg: cfg, t: cfg.Timeouts.withDefaults(), log: log, scanner: set.Scanner(), planted: map[string][]string{}, phase: "setup",
+		byFile: map[sensor.FileID]plantedFile{}}
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return out, err
+	}
+	r.probe = "dtx-probe-" + hex.EncodeToString(nonce)
 	if st, err := os.Stat(cfg.ArtifactTar); err == nil {
 		r.t.Extract = extractTimeout(r.t.Extract, st.Size())
 	}
@@ -1032,7 +1167,7 @@ func Run(ctx context.Context, cfg Config) (out Outcome, err error) {
 	r.setPhase("teardown", "")
 	r.progress("reading the disk through the extractor VM")
 	if xerr := r.extract(); xerr != nil {
-		r.note("disk extraction failed: %v", xerr)
+		r.gap("the guest's disk could not be read back in full, so files changed on it may be missing from the report: %v", xerr)
 	}
 	stopGateway()
 	if gw.Diverged() {
@@ -1040,9 +1175,19 @@ func Run(ctx context.Context, cfg Config) (out Outcome, err error) {
 		r.note("the replay diverged: the agent asked for inference that was not in the recording")
 	}
 	if pw.Dropped() > 0 {
-		r.note("the packet capture is full: %d frames were not recorded", pw.Dropped())
+		r.gap("the packet capture is full: %d frames were not recorded", pw.Dropped())
+	}
+	if n := flows.Overflowed(); n > 0 {
+		r.gap("the list of network attempts is full: %d packets to further destinations were not listed", n)
 	}
 	r.mu.Lock()
+	if r.sensorDrops > sensorDropLimit {
+		r.notes = append(r.notes, fmt.Sprintf("the guest sensor lost %d events: what the artifact did in them was not observed", r.sensorDrops))
+		r.incomplete = true
+	}
+	if r.incomplete {
+		prog.complete = false
+	}
 	if r.capped {
 		r.notes = append(r.notes, "the event limit was reached; later events were not recorded")
 		prog.complete = false

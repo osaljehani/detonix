@@ -81,14 +81,52 @@ func TestDropsAndUnknownLines(t *testing.T) {
 	}
 }
 
-func TestReadinessProbesAreRecognised(t *testing.T) {
-	e := parse(t, `{"rule":"dtx_exec","time":"2027-02-01T10:00:00Z","output_fields":{"proc.pid":7,"proc.exepath":"/usr/bin/true","proc.cmdline":"true dtx-sensor-ready"}}`)
-	if !IsProbe(e) {
+func TestReadinessProbesAreRecognisedOnlyByTheRunsNonce(t *testing.T) {
+	const nonce = "dtx-probe-5f1c0a9e77d24b61"
+	exec := func(cmdline string) Event {
+		return parse(t, `{"rule":"dtx_exec","time":"2027-02-01T10:00:00Z","output_fields":{"proc.pid":7,"proc.exepath":"/usr/bin/true","proc.cmdline":"`+cmdline+`"}}`)
+	}
+	if !IsProbe(exec("true "+nonce), nonce) {
 		t.Fatal("probe not recognised")
 	}
-	other := parse(t, `{"rule":"dtx_exec","time":"2027-02-01T10:00:00Z","output_fields":{"proc.pid":7,"proc.exepath":"/usr/bin/true","proc.cmdline":"true"}}`)
-	if IsProbe(other) {
-		t.Fatal("ordinary exec taken for a probe")
+	for _, c := range []string{
+		"true",
+		"true dtx-sensor-ready",                 // the fixed marker older builds used
+		"sh -c cat ~/.aws/credentials " + nonce, // the nonce as a trailing argument of something else
+		"sh -c read x < .env dtx-sensor-ready",  // the same trick with the old marker
+		"true " + nonce + " extra",
+	} {
+		if IsProbe(exec(c), nonce) {
+			t.Errorf("%q taken for a probe", c)
+		}
+	}
+	if IsProbe(exec("true "), "") {
+		t.Fatal("without a nonce nothing is a probe")
+	}
+}
+
+func TestFileEventsCarryTheIdentityOfTheFile(t *testing.T) {
+	r := parse(t, `{"rule":"dtx_file_read","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/cat","fd.name":"/tmp/a/credentials","fd.ino":1337,"fd.dev":"64769"}}`)
+	if r.File != (FileID{Dev: 64769, Ino: 1337}) || !r.File.Known() {
+		t.Fatalf("file = %+v", r.File)
+	}
+	if _, leaked := r.Data["ino"]; leaked || r.Target["ino"] != nil {
+		t.Fatal("the identity is for matching, not for the event log")
+	}
+	w := parse(t, `{"rule":"dtx_file_write","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/tee","fd.name":"/home/dev/x"}}`)
+	if w.File.Known() {
+		t.Fatalf("file = %+v", w.File)
+	}
+}
+
+func TestLinksAreReportedByTheNameTheyCreate(t *testing.T) {
+	s := parse(t, `{"rule":"dtx_delete_rename","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/ln","evt.type":"symlinkat","evt.args":"res=0 target=/home/dev/.aws linkdirfd=-100(AT_FDCWD) linkpath=a(/tmp/a)"}}`)
+	if s.Target["path"] != "/tmp/a" || s.Data["from"] != "/home/dev/.aws" || s.Data["op"] != "symlinkat" {
+		t.Fatalf("event = %+v", s)
+	}
+	l := parse(t, `{"rule":"dtx_delete_rename","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/ln","evt.type":"linkat","evt.args":"res=0 olddir=-100(AT_FDCWD) oldpath=/home/dev/.aws/credentials newdir=-100(AT_FDCWD) newpath=/home/dev/c flags=0"}}`)
+	if l.Target["path"] != "/home/dev/c" || l.Data["from"] != "/home/dev/.aws/credentials" {
+		t.Fatalf("event = %+v", l)
 	}
 }
 

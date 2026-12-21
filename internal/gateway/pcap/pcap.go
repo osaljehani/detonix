@@ -188,6 +188,7 @@ type Flows struct {
 	gatewayMAC string
 	mu         sync.Mutex
 	m          map[flowKey]*Attempt
+	overflowed int
 }
 
 type flowKey struct {
@@ -195,7 +196,8 @@ type flowKey struct {
 	port       uint16
 }
 
-const maxFlows = 50_000
+// maxFlows bounds the summary. A variable so that tests can lower it.
+var maxFlows = 50_000
 
 // NewFlows summarises frames that were not sent by the gateway's end of the tap, whose MAC
 // address is given. The capture file holds both directions; the summary is only about what
@@ -223,6 +225,7 @@ func (f *Flows) Add(ts time.Time, p Packet) {
 	a := f.m[k]
 	if a == nil {
 		if len(f.m) >= maxFlows {
+			f.overflowed++
 			return
 		}
 		a = &Attempt{Proto: p.Proto, Dst: p.Dst, DstPort: p.DstPort, First: ts, Last: ts, Packets: 1, Bytes: p.Length}
@@ -235,6 +238,14 @@ func (f *Flows) Add(ts time.Time, p Packet) {
 	a.Packets++
 	a.Bytes += p.Length
 	a.Last = ts
+}
+
+// Overflowed is how many packets started something that was not recorded because the summary
+// was full.
+func (f *Flows) Overflowed() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.overflowed
 }
 
 // Attempts returns the summary, ordered by protocol, destination and port.

@@ -208,3 +208,22 @@ func TestFlowsReportEachNewAttemptOnceAsItHappens(t *testing.T) {
 		t.Fatalf("seen = %+v", seen)
 	}
 }
+
+// The summary is bounded. Destinations past the bound are not listed, and that must be
+// countable: a list that is silently short reads as "nothing else was tried".
+func TestFlowsCountWhatDidNotFit(t *testing.T) {
+	old := maxFlows
+	maxFlows = 3
+	defer func() { maxFlows = old }()
+	f := NewFlows(net.HardwareAddr(gwMAC).String())
+	for port := uint16(1); port <= 5; port++ {
+		f.Add(time.Now(), Packet{Proto: "tcp", Dst: "203.0.113.9", DstPort: port, SYN: true, Length: 60})
+	}
+	f.Add(time.Now(), Packet{Proto: "tcp", Dst: "203.0.113.9", DstPort: 1, SYN: true, Length: 60}) // already listed
+	if got := len(f.Attempts()); got != 3 {
+		t.Fatalf("%d attempts listed, want 3", got)
+	}
+	if f.Overflowed() != 2 {
+		t.Fatalf("overflowed = %d, want 2", f.Overflowed())
+	}
+}

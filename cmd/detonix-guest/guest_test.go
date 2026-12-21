@@ -144,10 +144,13 @@ func TestRunCommandStreamsLinesAndReportsTheExitCode(t *testing.T) {
 func TestRunCommandPassesEnvironmentAndWorkingDirectory(t *testing.T) {
 	var c collector
 	dir := t.TempDir()
-	runCommand(guestproto.Message{ID: "x", Argv: []string{"sh", "-c", "echo $DTX_T; pwd"}, Env: []string{"DTX_T=hello"}, Cwd: dir, TimeoutSeconds: 10}, c.send)
+	// As root, a command for any user but root runs as dev, which cannot enter a test's
+	// temporary directory. That switch is not what this test is about, so it asks for root,
+	// which is a no-op when the tests do not run as root.
+	runCommand(guestproto.Message{ID: "x", Argv: []string{"sh", "-c", "echo $DTX_T; pwd"}, Env: []string{"DTX_T=hello"}, Cwd: dir, User: "root", TimeoutSeconds: 10}, c.send)
 	got := c.lines("stdout")
 	if len(got) != 2 || got[0] != "hello" || got[1] != dir {
-		t.Fatalf("stdout = %q", got)
+		t.Fatalf("stdout = %q, exit = %+v", got, c.exit())
 	}
 }
 

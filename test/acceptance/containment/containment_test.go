@@ -18,41 +18,25 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/osaljehani/detonix/internal/cli"
-	"github.com/osaljehani/detonix/internal/evidence"
-	"github.com/osaljehani/detonix/internal/gateway/dns"
-	"github.com/osaljehani/detonix/internal/guestproto"
 	"github.com/osaljehani/detonix/internal/netd"
+	"github.com/osaljehani/detonix/internal/testvm"
 )
-
-const sinkBanner = "DETONIX-SINK"
 
 func need(t *testing.T) (kernel, rootfs string) {
 	t.Helper()
 	if os.Getenv("DETONIX_ACCEPTANCE") != "1" {
 		t.Skip("set DETONIX_ACCEPTANCE=1 to run against a real microVM")
 	}
-	home, _ := os.UserHomeDir()
-	data := filepath.Join(home, ".local", "share", "detonix")
-	if d := os.Getenv("DETONIX_HOME"); d != "" {
-		data = d
-	}
-	kernel, err := filepath.EvalSymlinks(filepath.Join(data, "kernels", "vmlinux-detonix"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rootfs, err = filepath.EvalSymlinks(filepath.Join(data, "images", "rootfs.squashfs"))
+	kernel, rootfs, err := testvm.Image()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,194 +58,44 @@ func leftovers(t *testing.T) []string {
 	return names
 }
 
-// sandbox is one run's network with a gateway that answers every TCP connection with a fixed
-// banner, plus a guest that runs commands.
-type sandbox struct {
-	t    *testing.T
-	run  string
-	net  *netd.Net
-	vm   *netd.VM
-	conn *guestproto.Conn
-	dns  *dns.Sink
+const sinkBanner = testvm.SinkBanner
 
-	mu      sync.Mutex
-	tcp     int
-	packets [][]byte
-	lines   chan guestproto.Message
+// sandbox is one run's network with a gateway that answers every TCP connection with a fixed
+// banner, plus a guest that runs commands. It is a testvm.Sandbox that fails the test instead
+// of returning errors.
+type sandbox struct {
+	*testvm.Sandbox
+	t *testing.T
 }
 
 func newSandbox(t *testing.T, kernel, rootfs string, boot bool) *sandbox {
 	t.Helper()
-	c := &netd.Client{}
-	s := &sandbox{t: t, run: evidence.NewRunID(), lines: make(chan guestproto.Message, 4096)}
-	n, err := c.Create(s.run)
+	s, err := testvm.New(testvm.Options{Kernel: kernel, Rootfs: rootfs, Boot: boot})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.net = n
 	t.Cleanup(func() {
-		if s.vm != nil {
-			s.vm.Close()
-		}
-		n.Close()
-		if err := c.Destroy(netd.Prefix + s.run); err != nil {
-			t.Errorf("destroy: %v", err)
+		if err := s.Close(); err != nil {
+			t.Errorf("%v", err)
 		}
 	})
-	l, err := net.FileListener(n.TCP)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			conn, err := l.Accept()
-			if err != nil {
-				return
-			}
-			s.mu.Lock()
-			s.tcp++
-			s.mu.Unlock()
-			go func() {
-				defer conn.Close()
-				conn.SetDeadline(time.Now().Add(3 * time.Second))
-				buf := make([]byte, 4096)
-				conn.Read(buf)
-				fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(sinkBanner), sinkBanner)
-			}()
-		}
-	}()
-	pc, err := net.FilePacketConn(n.UDP)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { pc.Close() })
-	s.dns = &dns.Sink{Answer: [4]byte{10, 77, 0, 1}}
-	go s.dns.Serve(pc)
-	go func() { // every frame on the tap, as the host sees it
-		fd := int(n.Pcap.Fd())
-		syscall.SetNonblock(fd, false)
-		buf := make([]byte, 65536)
-		for {
-			k, _, err := syscall.Recvfrom(fd, buf, 0)
-			if err != nil {
-				return
-			}
-			s.mu.Lock()
-			if len(s.packets) < 20000 {
-				s.packets = append(s.packets, append([]byte(nil), buf[:k]...))
-			}
-			s.mu.Unlock()
-		}
-	}()
-	if !boot {
-		return s
-	}
-	vm, err := c.Launch(s.run, netd.Spec{Role: netd.RoleRun, Kernel: kernel, Rootfs: rootfs,
-		BootArgs: "console=ttyS0 reboot=k panic=1 pci=off init=/dtx-init ipv6.disable=1 dtx.mode=run quiet",
-		VCPU:     2, MemMiB: 1024, ScratchMiB: 512, LifetimeSeconds: 300})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.vm = vm
-	go io.Copy(io.Discard, vm.Console)
-	vl, err := net.FileListener(vm.Vsock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vl.(*net.UnixListener).SetUnlinkOnClose(false)
-	vl.(*net.UnixListener).SetDeadline(time.Now().Add(30 * time.Second))
-	gc, err := vl.Accept()
-	vl.Close()
-	if err != nil {
-		t.Fatalf("the guest did not connect: %v", err)
-	}
-	t.Cleanup(func() { gc.Close() })
-	s.conn = guestproto.NewConn(gc)
-	go func() {
-		for {
-			m, err := s.conn.Recv()
-			if err != nil {
-				close(s.lines)
-				return
-			}
-			s.lines <- m
-		}
-	}()
-	s.await(guestproto.TypeHello, 30*time.Second)
-	if err := s.conn.Send(guestproto.Message{Type: guestproto.TypeJob, Job: &guestproto.Job{RunID: s.run, Epoch: time.Now().Unix(), Hostname: "probe"}}); err != nil {
-		t.Fatal(err)
-	}
-	s.await(guestproto.TypeReady, 60*time.Second)
-	return s
-}
-
-func (s *sandbox) await(typ string, d time.Duration) guestproto.Message {
-	s.t.Helper()
-	deadline := time.After(d)
-	for {
-		select {
-		case m, ok := <-s.lines:
-			if !ok {
-				s.t.Fatalf("the guest went away while waiting for %s", typ)
-			}
-			if m.Type == typ {
-				return m
-			}
-		case <-deadline:
-			s.t.Fatalf("no %s from the guest within %s", typ, d)
-		}
-	}
+	return &sandbox{Sandbox: s, t: t}
 }
 
 // sh runs a shell command in the guest as the persona and returns its output and exit code.
 func (s *sandbox) sh(script string) (string, int) {
 	s.t.Helper()
-	id := fmt.Sprintf("c%d", time.Now().UnixNano())
-	if err := s.conn.Send(guestproto.Message{Type: guestproto.TypeExec, ID: id, Argv: []string{"/bin/bash", "-c", script}, User: "dev", Cwd: "/", TimeoutSeconds: 40}); err != nil {
-		s.t.Fatal(err)
+	out, code, err := s.Sh(script)
+	if err != nil {
+		s.t.Fatalf("%s: %v", script, err)
 	}
-	var out bytes.Buffer
-	deadline := time.After(60 * time.Second)
-	for {
-		select {
-		case m, ok := <-s.lines:
-			if !ok {
-				s.t.Fatal("the guest went away")
-			}
-			if m.ID != id {
-				continue
-			}
-			switch m.Type {
-			case guestproto.TypeOutput:
-				out.WriteString(m.Line + "\n")
-			case guestproto.TypeExit:
-				return out.String(), m.Code
-			}
-		case <-deadline:
-			s.t.Fatalf("command did not finish: %s", script)
-		}
-	}
+	return out, code
 }
 
-func (s *sandbox) tcpCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.tcp
-}
+func (s *sandbox) tcpCount() int { return s.TCPConnections() }
 
 // sawIPv4To reports whether the host saw a frame from the guest addressed to ip.
-func (s *sandbox) sawIPv4To(ip string) bool {
-	want := net.ParseIP(ip).To4()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, p := range s.packets {
-		if len(p) >= 34 && p[12] == 0x08 && p[13] == 0x00 && bytes.Equal(p[30:34], want) {
-			return true
-		}
-	}
-	return false
-}
+func (s *sandbox) sawIPv4To(ip string) bool { return s.SawIPv4To(ip) }
 
 func probeTargets() []string {
 	if v := os.Getenv("DETONIX_PROBE_TCP"); v != "" {
@@ -353,10 +187,7 @@ except Exception as e:
 	if n := other.tcpCount(); n != 0 {
 		t.Errorf("%d connections arrived in a sibling run's network", n)
 	}
-	other.mu.Lock()
-	frames := len(other.packets)
-	other.mu.Unlock()
-	if frames != 0 {
+	if frames := other.Frames(); frames != 0 {
 		t.Errorf("%d frames appeared on a sibling run's tap", frames)
 	}
 }

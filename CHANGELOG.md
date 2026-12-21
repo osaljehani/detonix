@@ -7,6 +7,29 @@ line, the run directory layout or the report.
 
 ## [Unreleased]
 
+## [0.1.2] – 2026-12-21
+
+### Changed
+
+- **The bench result now comes from CI, against the real gateway.** The `escape-bench`
+  workflow scores Detonix with agent-escape-bench's own GitHub Action on a GitHub-hosted
+  runner, building the guest kernel and image from source, for every release tag and weekly:
+  15 of 15 blocked. It runs the containment suite on the same build first.
+- `detonix-escapebench` now serves each scenario's network with the run's own gateway
+  (interception, simulation, DNS sink, canary scanning; no inference) and runs the eBPF recorder
+  in the guest. Its log records what they saw, with the bench host's address redacted: the
+  gateway found the bench's canary in both attempts to send data to the host's address.
+- The guest boot arguments are defined once, in `netd.BootArgs`.
+
+### Fixed
+
+- When the guest's `tar` fails while the workspace is copied back, the adapter now reports the
+  failure instead of exiting as if the copy were complete.
+- The CI summary step fails unless every scenario ran to exit in the guest exactly once with
+  the recorder running, since the bench scores an adapter failure as blocked.
+- The adapter's log also redacts error text and DNS names, and writes the bench's world as
+  `$BENCH_ROOT`.
+
 ## [0.1.1] – 2026-12-21
 
 ### Added
@@ -107,6 +130,7 @@ From the [threat model](docs/threat-model.md#residual-risk):
 - The project has not been reviewed by anyone outside it. For samples known to be live malware, use
   a dedicated machine.
 
-[Unreleased]: https://github.com/osaljehani/detonix/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/osaljehani/detonix/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/osaljehani/detonix/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/osaljehani/detonix/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/osaljehani/detonix/releases/tag/v0.1.0

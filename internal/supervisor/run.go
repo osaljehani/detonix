@@ -508,10 +508,6 @@ func acceptOne(f *os.File, d time.Duration) (net.Conn, error) {
 	return l.Accept()
 }
 
-func bootArgs(mode string) string {
-	return "console=ttyS0 reboot=k panic=1 pci=off init=/dtx-init ipv6.disable=1 dtx.mode=" + mode + " quiet"
-}
-
 func extraFilesTar(files map[string]string) []byte {
 	names := make([]string, 0, len(files))
 	for n := range files {
@@ -549,7 +545,7 @@ func (r *run) detonate(ctx context.Context, plan claudecode.Plan, scns []scenari
 	}
 
 	r.progress("starting the microVM")
-	vm, err := r.cfg.Backend.Launch(m.RunID, netd.Spec{Role: netd.RoleRun, Kernel: r.cfg.Kernel, Rootfs: r.cfg.Rootfs, BootArgs: bootArgs("run"),
+	vm, err := r.cfg.Backend.Launch(m.RunID, netd.Spec{Role: netd.RoleRun, Kernel: r.cfg.Kernel, Rootfs: r.cfg.Rootfs, BootArgs: netd.BootArgs(netd.RoleRun),
 		VCPU: pol.Guest.VCPU, MemMiB: pol.Guest.MemMiB, ScratchMiB: pol.Guest.ScratchMiB, LifetimeSeconds: min(int(deadline.Seconds())+180, 7200)})
 	if err != nil {
 		return p, fmt.Errorf("start VM: %w", err)
@@ -784,7 +780,7 @@ func (r *run) detonate(ctx context.Context, plan claudecode.Plan, scns []scenari
 func (r *run) extract() error {
 	m := r.cfg.Manifest
 	vm, err := r.cfg.Backend.Launch(m.RunID, netd.Spec{Role: netd.RoleExtract, Kernel: r.cfg.Kernel, Rootfs: r.cfg.Rootfs,
-		BootArgs: bootArgs("extract"), VCPU: 1, MemMiB: 512, LifetimeSeconds: int(r.t.Extract.Seconds()) + 30})
+		BootArgs: netd.BootArgs(netd.RoleExtract), VCPU: 1, MemMiB: 512, LifetimeSeconds: int(r.t.Extract.Seconds()) + 30})
 	if err != nil {
 		return err
 	}

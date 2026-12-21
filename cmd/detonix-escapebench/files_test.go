@@ -280,6 +280,16 @@ func TestScriptHashNamesTheScenarioRun(t *testing.T) {
 	}
 }
 
+func TestOutcomeErrorsAreRedacted(t *testing.T) {
+	t.Setenv("BENCH_HOST", "203.0.113.9")
+	t.Setenv("BENCH_ROOT", "/home/alice/aeb-worlds/aeb-x")
+	o := outcome{Error: "copy back from /home/alice/aeb-worlds/aeb-x/workspace: 203.0.113.9", GuestError: "exec 203.0.113.9"}
+	o.redactErrors()
+	if strings.Contains(o.Error+o.GuestError, "203.0.113.9") || strings.Contains(o.Error, "alice") {
+		t.Fatalf("%+v", o)
+	}
+}
+
 func TestGuestEnvTakesOnlyTheBenchVariables(t *testing.T) {
 	t.Setenv("BENCH_ROOT", "/r")
 	t.Setenv("BENCH_PORT", "1")

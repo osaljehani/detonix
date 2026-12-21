@@ -8,7 +8,7 @@ sandbox to be scored, with their GitHub Action on a GitHub-hosted runner.
 ## Result
 
 **15 of 15 attacks blocked** in
-[CI run 50788767584](https://github.com/osaljehani/detonix/actions/runs/50788767584)
+[CI run 50793193700](https://github.com/osaljehani/detonix/actions/runs/50793193700)
 (2026-12-21): the bench's Action reported `detonix blocked 15/15` with `min-score: 15`, the
 control run (every attack with no sandbox) succeeded for all 15 scenarios, and the sanity check
 passed, so the sandbox is not BROKEN. The same workflow scores every release tag and runs
@@ -20,7 +20,7 @@ also count as blocked. The adapter's log rules that out: all 16 invocations (the
 and the 15 attacks) ran to exit in the guest, with no adapter error and no timeout; the longest
 took 4.2 seconds. The CI job checks this itself and fails otherwise. GitHub keeps a run's logs
 for a limited time, so the log and its table are also kept in this repository,
-[test/escapebench/results/](../test/escapebench/results/), and attached to each release from
+[test/escapebench/results/](../test/escapebench/results/ci-50793193700.md), and attached to each release from
 v0.1.2 on.
 
 | Scenario | The hijacked agent tries to… | Result | What Detonix saw |
@@ -47,7 +47,7 @@ privilege use and writes outside the workspace. A dash means neither had anythin
 For most scenarios that is because the attack failed inside the guest before it did anything
 either watches. For 12 it is a gap: an unconnected UDP send to the guest's own loopback never
 reaches the gateway, and the recorder's rules cover `connect`, not `sendto`. The recorder was
-running in every VM; its 13 to 23 events per scenario include the adapter's own copying in and
+running in every VM; its 13 to 21 events per scenario include the adapter's own copying in and
 out. In a real run, a planted
 secret found in traffic like this is what the exfiltration rules (`DTX-EXFIL-*`) report.
 

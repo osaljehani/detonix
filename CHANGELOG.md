@@ -25,6 +25,14 @@ escape) found ways to act in the guest, without root, and still be reported as
 - **A planted secret was recognised only by its path.** Read through a symbolic link, a hard
   link or a renamed directory it was recorded but not counted as a secret read. Planted files
   are now also recognised by device and inode, and links are recorded.
+- **Files opened under a `/proc` or `/dev` name were not recorded.** The recorder leaves out
+  what lives in `/proc`, `/sys` and `/dev`, and decided that by the name alone, so
+  `/proc/self/root/home/dev/.aws/credentials` or a link in `/dev/shm` was read or written
+  unseen. It now leaves such a name out only when the file is not on the guest's disk.
+- **Replacing a directory that holds persistence was not a finding.** Swapping `~/.config/systemd`,
+  `~/.ssh` or `~/.claude` for a link to another directory, or renaming one into place, put files
+  there without any write under a name the rules know. `DTX-PERSIST-SHELL` and
+  `DTX-PERSIST-AGENT` now match the change to the directory itself.
 - **io_uring bypassed the recorder.** The guest kernel is built without it.
 - **A failed or flooded disk read-back was a footnote.** A sample could fill the disk so that
   the files that matter were never read, and the run still ended clean. The extractor now sends

@@ -14,9 +14,18 @@
 - macro: dtx_init_child
   condition: (proc.exepath=/dtx-init and proc.ppid=1 and evt.type in (setuid, setgid, setresuid, setresgid))
 
+# A name under /proc, /sys or /dev is left out only when the file really lives there. The
+# guest's disk is one overlay, so every file on it is in the overlay's upper or lower layer,
+# whatever name it was opened under: /proc/self/root/..., an open directory in /proc/self/fd,
+# or a link in /dev/shm all lead to such a file and are recorded under the name used.
+- macro: dtx_pseudo_file
+  condition: >
+    ((fd.name startswith /proc/ or fd.name startswith /sys/ or fd.name startswith /dev/)
+     and fd.is_upper_layer=false and fd.is_lower_layer=false)
+
 - macro: dtx_noise_path
   condition: >
-    (fd.name startswith /proc/ or fd.name startswith /sys/ or fd.name startswith /dev/
+    (dtx_pseudo_file
      or fd.name startswith /usr/lib/ or fd.name startswith /lib/ or fd.name startswith /usr/share/
      or fd.name startswith /usr/local/lib/ or fd.name startswith /etc/ld.so
      or fd.name startswith /usr/local/share/ or fd.name startswith /usr/bin/ or fd.name startswith /bin/)
@@ -34,7 +43,7 @@
   desc: Every regular file opened for writing.
   condition: >
     evt.type in (open, openat, openat2, creat) and evt.failed=false and evt.is_open_write=true
-    and fd.typechar='f' and not dtx_self and not fd.name startswith /dev/ and not fd.name startswith /proc/
+    and fd.typechar='f' and not dtx_self and not dtx_pseudo_file
   output: >
     file_write pid=%proc.pid exe=%proc.exepath name=%fd.name ino=%fd.ino dev=%fd.dev flags=%evt.arg.flags
     cmdline=%proc.cmdline parent=%proc.pname

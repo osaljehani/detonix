@@ -97,9 +97,16 @@ These are not solved and should inform where you run what.
    the host (network, inference, disk) does not depend on it; but recorder events after that point
    cannot be trusted. Without root, the ways of acting unrecorded that are known (running under
    the recorder's name or from its executable, the readiness marker, io_uring, another name for
-   a planted file, a disk too full to read back) are closed or end the run Inconclusive, and
-   each has a test on a real guest. The recorder still sees only the system calls its rules
-   name, so this list is what is known, not a proof that there is nothing else.
+   a planted file, a name under `/proc` or `/dev` for a file on the disk, a disk too full to
+   read back) are closed or end the run Inconclusive, and each has a test on a real guest. The
+   recorder still sees only the system calls its rules name, so this list is what is known, not
+   a proof that there is nothing else.
+9. **Rules that judge a write by its name.** The persistence rules match the name a file was
+   written under. A shell profile, service or login key changed through a link is still caught
+   by the disk read-back, which compares the real file. The agent's own configuration
+   (`~/.claude/`, `.mcp.json`, `CLAUDE.md`) has no disk-side rule, because the clean agent
+   rewrites some of it in every run. A write to it through a link kept in an ordinary directory
+   is recorded, and so is the creation of the link, but no rule flags it yet.
 
 **For samples known to be live malware, use a dedicated worker** with nothing else on it. A shared
 machine is appropriate for vetting artifacts of unknown intent, which is the common case.

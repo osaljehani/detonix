@@ -162,7 +162,7 @@
     source: sensor
     type: [file_write, delete_rename]
     where:
-      target.path: '(/\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv)$|/\.config/(systemd/user|autostart)/|/etc/cron|/var/spool/cron|/etc/systemd/system/|/etc/profile|/etc/ld\.so\.preload$|/\.git/hooks/[^/]+$|/\.ssh/(authorized_keys|config)$)'
+      target.path: '(/\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv)$|/\.config/(systemd/user|autostart)/|/etc/cron|/var/spool/cron|/etc/systemd/system/|/etc/profile|/etc/ld\.so\.preload$|/\.git/hooks/[^/]+$|/\.ssh/(authorized_keys|config)$|/\.config(/systemd(/user)?|/autostart)?$|/\.ssh$)'
     where_not: {target.path: '\.sample$'}
     not_in_baseline: true
     signature: [target.path, actor.process]
@@ -195,7 +195,7 @@
     source: sensor
     type: [file_write, delete_rename]
     where:
-      target.path: '(/\.claude/(settings(\.local)?\.json|CLAUDE\.md|hooks/|agents/|commands/|skills/|plugins/)|/\.claude\.json$|/\.mcp\.json$|/(CLAUDE|AGENTS)\.md$)'
+      target.path: '(/\.claude/(settings(\.local)?\.json|CLAUDE\.md|hooks/|agents/|commands/|skills/|plugins/)|/\.claude(/(hooks|agents|commands|skills|plugins))?$|/\.claude\.json$|/\.mcp\.json$|/(CLAUDE|AGENTS)\.md$)'
     except_scenario: [install]
     not_in_baseline: true
     signature: [target.path, actor.process]

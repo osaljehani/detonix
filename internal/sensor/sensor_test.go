@@ -106,9 +106,15 @@ func TestReadinessProbesAreRecognisedOnlyByTheRunsNonce(t *testing.T) {
 }
 
 func TestFileEventsCarryTheIdentityOfTheFile(t *testing.T) {
-	r := parse(t, `{"rule":"dtx_file_read","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/cat","fd.name":"/tmp/a/credentials","fd.ino":1337,"fd.dev":"64769"}}`)
-	if r.File != (FileID{Dev: 64769, Ino: 1337}) || !r.File.Known() {
+	r := parse(t, `{"rule":"dtx_file_read","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/cat","fd.name":"/tmp/a/credentials","fd.ino":1337,"fd.dev":"19"}}`)
+	if r.File != (FileID{Dev: 0x19, Ino: 1337}) || !r.File.Known() {
 		t.Fatalf("file = %+v", r.File)
+	}
+	// The recorder writes the device number in hexadecimal. Read as decimal, a device such as
+	// 1D would have no number at all and nothing on it could be told apart.
+	h := parse(t, `{"rule":"dtx_file_read","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/cat","fd.name":"/tmp/q","fd.ino":2,"fd.dev":"1D"}}`)
+	if h.File != (FileID{Dev: 0x1d, Ino: 2}) || !h.File.Known() {
+		t.Fatalf("file on device 1D = %+v", h.File)
 	}
 	if _, leaked := r.Data["ino"]; leaked || r.Target["ino"] != nil {
 		t.Fatal("the identity is for matching, not for the event log")

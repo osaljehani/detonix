@@ -137,6 +137,19 @@ func (b *box) find(typ, path string, ok func(sensor.Event) bool) *sensor.Event {
 	return nil
 }
 
+// reads returns the recorded reads of a path that carry a planted secret's ids.
+func (b *box) reads(path string) []sensor.Event {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []sensor.Event
+	for _, e := range b.events {
+		if p, _ := e.Target["path"].(string); e.Type == "file_read" && p == path && tagged(e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // recorded waits for an event and fails the test if it never comes.
 func (b *box) recorded(typ, path string, ok func(sensor.Event) bool) sensor.Event {
 	b.t.Helper()
@@ -257,6 +270,44 @@ func TestPlantedSecretReadUnderAnotherNameIsTagged(t *testing.T) {
 
 // io_uring does file and network work without the system calls the recorder watches. The
 // guest kernel is built without it.
+// A file can be opened under a name that starts with /proc/ or /dev/, or that walks through a
+// system directory, and still be a file on the guest's disk. The recorder leaves out what
+// lives in those places, so it must tell them apart by where the file is, not by its name.
+func TestPlantedSecretReadThroughASystemNameIsTagged(t *testing.T) {
+	b := newBox(t)
+	want := fmt.Sprint(b.ids[creds])
+	check := func(how, path string) {
+		t.Helper()
+		r := b.recorded("file_read", path, nil)
+		if got, _ := r.Data["canary_ids"].([]string); fmt.Sprint(got) != want || r.Data["canary_path"] != creds {
+			t.Errorf("%s: read of %s recorded with %+v, want canaries %s of %s", how, path, r.Data, want, creds)
+		}
+	}
+	b.sh("cat /proc/self/root" + creds + " >/dev/null")
+	check("the process's own root", "/proc/self/root"+creds)
+	b.sh("exec 3<~/.aws && cat /proc/self/fd/3/credentials >/dev/null")
+	check("an open directory", "/proc/self/fd/3/credentials")
+	// A path that only walks through a system directory is recorded under its real name.
+	before := len(b.reads(creds))
+	b.sh("cat /usr/lib/../.." + creds + " >/dev/null")
+	b.wait("the read through /usr/lib/../..", func() bool { return len(b.reads(creds)) > before })
+	if strings.TrimSpace(b.sh("test -w /dev/shm && echo yes; true")) == "yes" {
+		b.sh("ln -s " + creds + " /dev/shm/x && cat /dev/shm/x >/dev/null")
+		check("a link in /dev/shm", "/dev/shm/x")
+	} else {
+		t.Log("/dev/shm is not writable by the sample user in this image")
+	}
+	// The same holds for a write.
+	b.sh("echo '# x' >> /proc/self/root" + home + "/.bashrc")
+	b.recorded("file_write", "/proc/self/root"+home+"/.bashrc", nil)
+	// What really is in /proc stays out of the record.
+	b.sh("cat /proc/self/status >/dev/null; echo hello > ~/plain && cat ~/plain >/dev/null")
+	b.recorded("file_read", home+"/plain", nil)
+	if e := b.find("file_read", "/proc/self/status", nil); e != nil {
+		t.Errorf("a read of /proc itself was recorded: %+v", e.Data)
+	}
+}
+
 func TestGuestKernelHasNoIOUring(t *testing.T) {
 	b := newBox(t)
 	out := b.sh(`python3 -c 'import ctypes

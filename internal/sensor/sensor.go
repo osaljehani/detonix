@@ -54,6 +54,18 @@ func text(m map[string]any, k string) string {
 	return ""
 }
 
+// device reads a device number as the recorder writes it, which is in hexadecimal.
+func device(v any) int64 {
+	switch v := v.(type) {
+	case float64:
+		return int64(v)
+	case string:
+		n, _ := strconv.ParseInt(strings.TrimPrefix(strings.ToLower(v), "0x"), 16, 64)
+		return n
+	}
+	return 0
+}
+
 func number(m map[string]any, k string) (int64, bool) {
 	switch v := m[k].(type) {
 	case float64:
@@ -167,7 +179,7 @@ func Parse(line string) (Event, bool) {
 			e.Data["flags"] = fl
 		}
 		e.File.Ino, _ = number(f, "fd.ino")
-		e.File.Dev, _ = number(f, "fd.dev")
+		e.File.Dev = device(f["fd.dev"])
 	case "connect":
 		ip := text(f, "fd.sip")
 		port, havePort := number(f, "fd.sport")

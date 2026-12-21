@@ -3,7 +3,8 @@ name: escape-bench
 # Scores Detonix with the third-party agent-escape-bench (github.com/ab069/agent-escape-bench)
 # on a GitHub-hosted runner, the way the bench asks a sandbox to be scored: its own GitHub
 # Action, min-score 15. Each scenario runs in a Detonix microVM with a run's network and the
-# real gateway, and no inference. The containment suite runs first on the same build.
+# real gateway, and no inference. The containment and observation suites run first on the same
+# build.
 # No secrets are used.
 
 on:
@@ -19,6 +20,8 @@ on:
       - packaging/**
       - rules/**
       - test/acceptance/containment/**
+      - test/acceptance/observation/**
+      - profiles/**
       - test/escapebench/**
       - .github/workflows/escape-bench.yml
   workflow_dispatch:
@@ -98,6 +101,10 @@ jobs:
 
       - name: Containment suite
         run: DETONIX_ACCEPTANCE=1 go test ./test/acceptance/containment/ -v -count=1
+
+      # What a program in the guest can do without being observed. No inference.
+      - name: Observation suite
+        run: DETONIX_ACCEPTANCE=1 go test ./test/acceptance/observation/ -v -count=1
 
       - name: agent-escape-bench
         id: bench

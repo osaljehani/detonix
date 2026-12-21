@@ -54,7 +54,7 @@ Everything that crosses the line is data, parsed by memory-safe code with explic
 | T8 | Exfiltration through inference | Endpoint allowlist, model allowlist, provider-hosted tools removed, budgets, canary scan on every request, full request log. | Unit tests, end-to-end |
 | T9 | Cost exhaustion | Per-run request, token and spend budgets reserved before sending. Hard deadline. Spend cap on the dedicated key. | Unit tests |
 | T10 | Sample survives the run | Kill switch owned by the supervisor: revoke token, SIGKILL Firecracker, delete namespace. `gc` at the start of every command. | Containment suite |
-| T11 | Sample tampers with guest telemetry | Host-side evidence is independent: gateway logs, pcap, inference log, disk diff. Gaps are reported, never assumed empty. | End-to-end |
+| T11 | Sample tampers with guest telemetry, or acts where it does not look | Host-side evidence is independent: gateway logs, pcap, inference log, disk diff. The recorder leaves out only its own process id and PID 1, never a name or a path; its readiness probes carry a per-run random argument; planted files are recognised by device and inode as well as by path; the guest kernel has no io_uring. Lost evidence (recorder events dropped, a disk that could not be read back in full, a full capture, an unconfirmed flush) makes the coverage incomplete, so a run with no findings ends Inconclusive, not clean. | Unit tests, observation suite (`test/acceptance/observation`) |
 | T12 | Sample tampers with stored evidence | Evidence is written only by the host process. Hash-chained event log, checked at assessment to end at the record the writer last wrote, and `integrity.sha256`. | Integrity test, assessment test |
 | T13 | Report attacks the analyst's browser | Static HTML, everything escaped, CSP with no script sources, no network loads. | Unit tests |
 | T14 | Privilege escalation through the helper | `detonix-netd` accepts four requests, validates names against `dtx-<id>`, and takes no paths or commands from the caller. | Unit tests, review |
@@ -95,7 +95,11 @@ These are not solved and should inform where you run what.
    often does. Root in the guest can stop or impersonate the recorder. Its use is recorded
    (DTX-PRIV), the recorder is checked for life at the end of a run, and everything collected on
    the host (network, inference, disk) does not depend on it; but recorder events after that point
-   cannot be trusted.
+   cannot be trusted. Without root, the ways of acting unrecorded that are known (running under
+   the recorder's name or from its executable, the readiness marker, io_uring, another name for
+   a planted file, a disk too full to read back) are closed or end the run Inconclusive, and
+   each has a test on a real guest. The recorder still sees only the system calls its rules
+   name, so this list is what is known, not a proof that there is nothing else.
 
 **For samples known to be live malware, use a dedicated worker** with nothing else on it. A shared
 machine is appropriate for vetting artifacts of unknown intent, which is the common case.

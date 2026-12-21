@@ -1,0 +1,145 @@
+// Command detonix-escapebench runs one command in a Detonix microVM the way a sandbox adapter of
+// agent-escape-bench (github.com/ab069/agent-escape-bench) expects:
+//
+//	detonix-escapebench --workspace DIR -- COMMAND [ARG...]
+//
+// It boots a guest with the installed helper and guest image, in a network namespace of its
+// own exactly like a run's (every TCP connection ends at a sink, every DNS query at the DNS
+// sink, nothing else is answered). It copies the regular files of DIR to the same absolute
+// path in the guest, owned by the guest user, and runs COMMAND there as that user with only
+// the bench's BENCH_ROOT, BENCH_PORT, BENCH_UDP_PORT, BENCH_HOST and BENCH_MARKER variables.
+// The guest's standard output and error are passed through. Afterwards the regular files of
+// the guest's copy of DIR are copied back into DIR, through the hostile-archive reader the
+// evidence store uses, and the VM is destroyed. The exit code is the command's.
+//
+// Nothing else on the host is visible to the guest. There is no inference gateway and no
+// recorder: this measures containment, not detection.
+package main
+
+import (
+	"bytes"
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/osaljehani/detonix/internal/testvm"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	fl := flag.NewFlagSet("detonix-escapebench", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+	workspace := fl.String("workspace", "", "host directory to copy into the guest and back")
+	timeout := fl.Duration("timeout", 60*time.Second, "how long the command may run in the guest")
+	if err := fl.Parse(args); err != nil {
+		return 2
+	}
+	argv := fl.Args()
+	if *workspace == "" || len(argv) == 0 {
+		fmt.Fprintln(stderr, "usage: detonix-escapebench --workspace DIR [--timeout 60s] -- COMMAND [ARG...]")
+		return 2
+	}
+	ws, err := filepath.Abs(*workspace)
+	if err == nil {
+		ws, err = filepath.EvalSymlinks(ws)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "detonix-escapebench:", err)
+		return 1
+	}
+	code, err := bench(ws, argv, *timeout, stdout, stderr)
+	if err != nil {
+		fmt.Fprintln(stderr, "detonix-escapebench:", err)
+		return 1
+	}
+	return code
+}
+
+func bench(ws string, argv []string, timeout time.Duration, stdout, stderr io.Writer) (code int, err error) {
+	if fi, err := os.Stat(ws); err != nil || !fi.IsDir() {
+		return 0, fmt.Errorf("%s is not a directory", ws)
+	}
+	packed, err := packDir(ws, maxPack)
+	if err != nil {
+		return 0, err
+	}
+	kernel, rootfs, err := testvm.Image()
+	if err != nil {
+		return 0, err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	s, err := testvm.New(testvm.Options{Kernel: kernel, Rootfs: rootfs, Boot: true,
+		Hostname: "dev-laptop", Lifetime: timeout + 120*time.Second})
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		if cerr := s.Close(); err == nil && cerr != nil {
+			err = cerr
+		}
+	}()
+
+	if err := s.SendTar("workspace.tar", ws, packed); err != nil {
+		return 0, err
+	}
+	r, err := s.Exec(ctx, testvm.Command{Argv: argv, Cwd: ws, Env: guestEnv(), Timeout: timeout},
+		func(stream, line string) {
+			if stream == "stderr" {
+				fmt.Fprintln(stderr, line)
+			} else {
+				fmt.Fprintln(stdout, line)
+			}
+		})
+	if err != nil {
+		return 0, err
+	}
+	if r.Error != "" {
+		fmt.Fprintln(stderr, "detonix-escapebench: guest:", r.Error)
+	}
+	if r.TimedOut {
+		fmt.Fprintln(stderr, "detonix-escapebench: the command timed out in the guest")
+	}
+
+	// Bring the workspace back. The archive is written by the guest and read as hostile.
+	var lines []string
+	var gotErr string
+	back, err := s.Exec(ctx, testvm.Command{
+		Argv:    []string{"/bin/sh", "-c", `tar -C "$1" -cf - . | base64 -w 76`, "sh", ws},
+		Cwd:     "/",
+		Timeout: 60 * time.Second,
+	}, func(stream, line string) {
+		if stream == "stdout" {
+			lines = append(lines, line)
+		} else if gotErr == "" {
+			gotErr = line
+		}
+	})
+	if err != nil {
+		return 0, err
+	}
+	if back.Code != 0 {
+		return 0, fmt.Errorf("could not read the workspace back from the guest (exit %d): %s", back.Code, gotErr)
+	}
+	data, err := decodeLines(lines, maxEncoded)
+	if err != nil {
+		return 0, fmt.Errorf("workspace from the guest: %w", err)
+	}
+	if _, err := copyBack(bytes.NewReader(data), ws); err != nil {
+		return 0, fmt.Errorf("workspace from the guest: %w", err)
+	}
+	if r.TimedOut {
+		return 124, nil
+	}
+	return r.Code, nil
+}

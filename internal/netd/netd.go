@@ -38,6 +38,12 @@ const (
 	RoleExtract = "extract" // the extractor: no network device, the run's scratch disk attached read-only
 )
 
+// BootArgs are the guest kernel arguments for a VM of the given role (RoleRun or
+// RoleExtract): the guest's init reads its mode from dtx.mode.
+func BootArgs(role string) string {
+	return "console=ttyS0 reboot=k panic=1 pci=off init=/dtx-init ipv6.disable=1 dtx.mode=" + role + " quiet"
+}
+
 // Spec describes a VM.
 type Spec struct {
 	Role            string `json:"role"`

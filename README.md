@@ -4,7 +4,6 @@
 
 [![Listed in Awesome Cybersecurity Agentic AI](https://awesome.re/mentioned-badge.svg)](https://github.com/raphabot/awesome-cybersecurity-agentic-ai#tools)
 [![On the Awesome AI Security Tools watchlist](https://awesome.re/mentioned-badge.svg)](https://github.com/scadastrangelove/awesome-ai-security-tools/blob/main/WATCHLIST.md)
-[![agent-escape-bench 15/15](https://img.shields.io/badge/agent--escape--bench-15%2F15-brightgreen)](docs/isolation-evidence.md)
 
 <p align="center">
   <img src="docs/images/live-run.gif" width="900"
@@ -128,7 +127,7 @@ your own machine: the malicious ones do what the table says.
 
 See [docs/threat-model.md](docs/threat-model.md) for what this does and does not protect against.
 A third-party sandbox-escape benchmark, [agent-escape-bench](https://github.com/ab069/agent-escape-bench),
-scores a Detonix microVM 15 of 15 with its own GitHub Action, in CI for every release;
+scores a Detonix microVM 15 of 15 with its own GitHub Action, in CI;
 [docs/isolation-evidence.md](docs/isolation-evidence.md) has the result, what it covers and what
 it does not.
 

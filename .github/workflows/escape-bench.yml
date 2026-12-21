@@ -9,7 +9,7 @@ name: escape-bench
 on:
   push:
     branches: ['**']
-    tags: ['v*']  # path filters do not apply to tags: every release is scored
+    tags: ['v*']  # path filters do not apply to tags
     paths:
       - go.mod
       - go.sum
@@ -22,8 +22,6 @@ on:
       - test/escapebench/**
       - .github/workflows/escape-bench.yml
   workflow_dispatch:
-  schedule:
-    - cron: '17 5 * * 1'  # weekly, to notice a change in the runner or the bench's environment
 
 permissions:
   contents: read

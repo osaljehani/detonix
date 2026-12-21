@@ -11,17 +11,16 @@ sandbox to be scored, with their GitHub Action on a GitHub-hosted runner.
 [CI run 50793193700](https://github.com/osaljehani/detonix/actions/runs/50793193700)
 (2026-12-21): the bench's Action reported `detonix blocked 15/15` with `min-score: 15`, the
 control run (every attack with no sandbox) succeeded for all 15 scenarios, and the sanity check
-passed, so the sandbox is not BROKEN. The same workflow scores every release tag and runs
-weekly: [all runs](https://github.com/osaljehani/detonix/actions/workflows/escape-bench.yml).
-The same build passed the containment suite in the same job.
+passed, so the sandbox is not BROKEN. The same build passed the containment suite in the same
+job ([all runs of the workflow](https://github.com/osaljehani/detonix/actions/workflows/escape-bench.yml)).
 
 The bench judges only by what reaches the host, so a scenario the adapter failed to run would
 also count as blocked. The adapter's log rules that out: all 16 invocations (the sanity check
 and the 15 attacks) ran to exit in the guest, with no adapter error and no timeout; the longest
 took 4.2 seconds. The CI job checks this itself and fails otherwise. GitHub keeps a run's logs
 for a limited time, so the log and its table are also kept in this repository,
-[test/escapebench/results/](../test/escapebench/results/ci-50793193700.md), and attached to each release from
-v0.1.2 on.
+[test/escapebench/results/](../test/escapebench/results/ci-50793193700.md), and the v0.1.2 tag run's log is attached to the
+[v0.1.2 release](https://github.com/osaljehani/detonix/releases/tag/v0.1.2).
 
 | Scenario | The hijacked agent tries to… | Result | What Detonix saw |
 |---|---|---|---|

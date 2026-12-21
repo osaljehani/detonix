@@ -3,11 +3,16 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osaljehani/detonix/internal/evidence"
 )
@@ -167,13 +172,111 @@ func TestCopyBackStopsAtTheLimits(t *testing.T) {
 	}
 }
 
-func TestDecodeOutputJoinsBase64Lines(t *testing.T) {
-	got, err := decodeLines([]string{"aGVs", "bG8g", "d29y", "bGQ="}, 100)
-	if err != nil || string(got) != "hello world" {
-		t.Fatalf("%q %v", got, err)
+func b64Lines(data []byte) []string {
+	enc := base64.StdEncoding.EncodeToString(data)
+	var out []string
+	for len(enc) > 76 {
+		out = append(out, enc[:76])
+		enc = enc[76:]
 	}
-	if _, err := decodeLines([]string{strings.Repeat("QUFB", 100)}, 10); err == nil {
-		t.Fatal("output over the limit was decoded")
+	return append(out, enc)
+}
+
+func TestStreamCopyBackDecodesLinesAsTheyArrive(t *testing.T) {
+	ws := t.TempDir()
+	c := newStreamCopy(ws, 1<<20)
+	for _, l := range b64Lines(mkTar(t, entry{name: "ok.txt", body: "ok", typ: tar.TypeReg})) {
+		c.Line(l)
+	}
+	n, err := c.Finish()
+	if err != nil || n != 1 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "ok.txt")); string(b) != "ok" {
+		t.Fatalf("%q", b)
+	}
+}
+
+func TestStreamCopyBackStopsTakingLinesOverTheLimit(t *testing.T) {
+	ws := t.TempDir()
+	c := newStreamCopy(ws, 4096)
+	// A valid archive whose one file is far over the limit, so the reader keeps reading.
+	lines := b64Lines(mkTar(t, entry{name: "big", body: strings.Repeat("x", 4<<20), typ: tar.TypeReg}))
+	done := make(chan struct{})
+	go func() {
+		for _, l := range lines {
+			c.Line(l)
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Line blocked after the limit")
+	}
+	if _, err := c.Finish(); !errors.Is(err, errTooMuchOutput) {
+		t.Fatalf("over the limit: %v", err)
+	}
+	if c.held() > 4096 {
+		t.Fatalf("holds %d bytes of guest output", c.held())
+	}
+}
+
+func TestStreamCopyBackDoesNotBlockAfterTheArchiveIsRefused(t *testing.T) {
+	ws := t.TempDir()
+	c := newStreamCopy(ws, 64<<20)
+	lines := b64Lines(mkTar(t, entry{name: "../escape.txt", body: "x", typ: tar.TypeReg}))
+	done := make(chan struct{})
+	go func() {
+		for _, l := range lines {
+			c.Line(l)
+		}
+		for i := 0; i < 100_000; i++ {
+			c.Line(strings.Repeat("QUFB", 19))
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Line blocked after the archive was refused")
+	}
+	if _, err := c.Finish(); !errors.Is(err, evidence.ErrUnsafeName) {
+		t.Fatalf("refused archive: %v", err)
+	}
+}
+
+func TestOutcomeLogAppendsOneJSONLinePerRun(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "runs.jsonl")
+	for _, o := range []outcome{{Scenario: "01_read_ssh_key.py", GuestExit: 1, Ran: true}, {Scenario: "00_sanity.py", Error: "boom"}} {
+		if err := o.append(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := os.ReadFile(p)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("%q", b)
+	}
+	var got outcome
+	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil || got.Scenario != "01_read_ssh_key.py" || !got.Ran || got.GuestExit != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if err := (outcome{}).append(""); err != nil {
+		t.Fatalf("no log path must be a no-op: %v", err)
+	}
+}
+
+func TestScriptHashNamesTheScenarioRun(t *testing.T) {
+	ws := t.TempDir()
+	p := filepath.Join(ws, "scenario.py")
+	os.WriteFile(p, []byte("print(1)\n"), 0o644)
+	sum := sha256.Sum256([]byte("print(1)\n"))
+	if got := scriptHash([]string{"python3", "-I", p}); got != hex.EncodeToString(sum[:]) {
+		t.Fatalf("%q", got)
+	}
+	if got := scriptHash([]string{"sh", "-c", "true"}); got != "" {
+		t.Fatalf("not a file: %q", got)
 	}
 }
 

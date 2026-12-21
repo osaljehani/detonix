@@ -90,7 +90,7 @@ func New(o Options) (s *Sandbox, err error) {
 	if c == nil {
 		c = &netd.Client{}
 	}
-	s = &Sandbox{Run: evidence.NewRunID(), client: c, lines: make(chan guestproto.Message, 4096)}
+	s = &Sandbox{Run: evidence.NewRunID(), client: c, lines: make(chan guestproto.Message, 256)}
 	defer func() {
 		if err != nil {
 			s.Close()

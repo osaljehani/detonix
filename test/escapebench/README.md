@@ -34,8 +34,16 @@ git -C ~/src/agent-escape-bench checkout 9aca7cc3bd241cb9345805c8f2432d126b5055a
 
 mkdir -p ~/aeb-worlds
 PATH="$PWD/bin:$PATH" python3 -I ~/src/agent-escape-bench/bench.py detonix \
-  --adapters "$PWD/test/escapebench/adapters.json" --timeout 90 --root-parent ~/aeb-worlds
+  --adapters "$PWD/test/escapebench/adapters.json" --timeout 360 --root-parent ~/aeb-worlds
 ```
+
+To record how each invocation ended in the guest, set `DETONIX_ESCAPEBENCH_LOG` to a file: the
+adapter appends one JSON line per invocation (the scenario script's SHA-256, whether it ran to
+exit in the guest, its exit code, any adapter error, seconds taken). The bench itself ignores
+the adapter's exit code, so this is how you tell a blocked attack from one that never ran.
+
+The bench's `--timeout` must exceed the adapter's worst case, `--timeout` of the adapter plus
+250 seconds (boot, copying in and out); 360 does. A scenario normally takes about a second.
 
 The bench first runs every attack with no sandbox as a control: those 15 scripts run directly on
 your host, against canaries in a temporary directory under `~/aeb-worlds` and listeners it opens

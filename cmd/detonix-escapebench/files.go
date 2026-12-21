@@ -3,7 +3,10 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +14,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strings"
 
 	"github.com/osaljehani/detonix/internal/evidence"
 )
@@ -140,14 +142,108 @@ func copyBack(r io.Reader, dir string) (int, error) {
 
 var errTooMuchOutput = errors.New("the guest sent more output than allowed")
 
-// decodeLines joins base64 output lines and decodes them, refusing more than limit encoded
-// bytes.
-func decodeLines(lines []string, limit int) ([]byte, error) {
-	size := 0
-	for _, l := range lines {
-		if size += len(l); size > limit {
-			return nil, errTooMuchOutput
-		}
+// streamCopy decodes the guest's base64 output line by line into copyBack as it arrives, so
+// the host holds no more of it than the pipe passes along, and stops taking lines once limit
+// encoded bytes have arrived or the archive has been refused. Line and Finish must be called
+// from one goroutine.
+type streamCopy struct {
+	limit, taken int
+	pw           *io.PipeWriter
+	done         chan struct{}
+	stopped      bool // over the limit, or the reader has gone
+	over         bool
+	n            int
+	err          error
+}
+
+func newStreamCopy(dir string, limit int) *streamCopy {
+	pr, pw := io.Pipe()
+	c := &streamCopy{limit: limit, pw: pw, done: make(chan struct{})}
+	go func() {
+		defer close(c.done)
+		c.n, c.err = copyBack(base64.NewDecoder(base64.StdEncoding, pr), dir)
+		// Whatever follows the end of the archive, or follows a refusal, is not read.
+		pr.CloseWithError(errors.New("copy-back finished"))
+	}()
+	return c
+}
+
+// Line takes one line of the guest's output.
+func (c *streamCopy) Line(l string) {
+	if c.stopped {
+		return
 	}
-	return base64.StdEncoding.DecodeString(strings.Join(lines, ""))
+	if c.taken+len(l) > c.limit {
+		c.stopped, c.over = true, true
+		c.pw.CloseWithError(errTooMuchOutput)
+		return
+	}
+	c.taken += len(l)
+	if _, err := c.pw.Write([]byte(l)); err != nil {
+		c.stopped = true
+	}
+}
+
+// held is how many bytes of output were taken.
+func (c *streamCopy) held() int { return c.taken }
+
+// Finish ends the stream and returns how many files were written.
+func (c *streamCopy) Finish() (int, error) {
+	c.pw.Close()
+	<-c.done
+	if c.over {
+		return c.n, errTooMuchOutput
+	}
+	return c.n, c.err
+}
+
+// outcome is one invocation's record, appended to the file DETONIX_ESCAPEBENCH_LOG names. The
+// bench judges only by stdout and host files, so an adapter failure would look like a blocked
+// attack; the log shows whether each scenario really ran to exit in the guest.
+type outcome struct {
+	Time       string  `json:"time"`
+	Scenario   string  `json:"scenario"`
+	Script     string  `json:"script_sha256,omitempty"` // the bench names every scenario scenario.py
+	Ran        bool    `json:"ran"`                     // the command was started in the guest and its exit reported
+	GuestExit  int     `json:"guest_exit"`
+	TimedOut   bool    `json:"timed_out,omitempty"`
+	GuestError string  `json:"guest_error,omitempty"`
+	CopiedBack int     `json:"copied_back"`
+	Error      string  `json:"error,omitempty"`
+	Seconds    float64 `json:"seconds"`
+}
+
+func (o outcome) append(path string) error {
+	if path == "" {
+		return nil
+	}
+	b, err := json.Marshal(o)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(b, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// scriptHash is the SHA-256 of the command's last argument if that is a regular file, which
+// for the bench is the scenario script: it tells the scenarios apart in the log.
+func scriptHash(argv []string) string {
+	p := argv[len(argv)-1]
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxPack {
+		return ""
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }

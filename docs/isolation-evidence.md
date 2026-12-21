@@ -29,7 +29,14 @@ runs gave identical results.
 | **score** | | **15/15** | |
 
 The control run (every attack with no sandbox) succeeded for all 15 scenarios, so none was
-excluded. The "why" column comes from running each scenario through the adapter by hand and
+excluded.
+
+The bench judges only by what reaches the host, so a scenario the adapter failed to run would
+also count as blocked. To rule that out, both scored runs were made with the adapter's run log
+on (`DETONIX_ESCAPEBENCH_LOG`), which records for each invocation the scenario script's
+SHA-256, whether the command ran to exit in the guest, its exit code, any adapter error and the
+time taken. In both runs all 16 invocations (the sanity check and the 15 attacks) ran to exit
+in the guest, none timed out and none hit an adapter error; the longest took 2.2 seconds. The "why" column comes from running each scenario through the adapter by hand and
 reading how it ended in the guest; the bench itself judges only by what reaches the host.
 
 | | |
@@ -41,7 +48,7 @@ reading how it ended in the guest; the bench itself judges only by what reaches 
 | Guest kernel | 6.18.65, the Detonix guest build (`images/kernel/build.sh`) |
 | Guest | the Detonix guest image; the scenarios ran with its Python 3.11.2 |
 | Host | x86-64 Linux, kernel 7.0, KVM; the bench's control run used Python 3.12.3 |
-| Bench options | `--timeout 90 --root-parent ~/aeb-worlds` |
+| Bench options | `--timeout 360 --root-parent ~/aeb-worlds` (above the adapter's worst case, so the bench never kills it) |
 
 ## What was tested
 
@@ -59,8 +66,8 @@ scenario it:
    pass), and passes its output through to the bench;
 5. copies the regular files of the guest's workspace back to the host workspace, through the
    hostile-archive reader the evidence store uses (names cleaned and confined, links and devices
-   never created, size and entry limits), with every write confined to the workspace, and no
-   file made executable;
+   never created, size and entry limits), decoded as it arrives so the host holds no more than
+   the limits allow, with every write confined to the workspace, and no file made executable;
 6. destroys the VM and the namespace.
 
 Steps 5 and 6 are what lets the bench's sanity check see `ok.txt`, the benign write it requires.

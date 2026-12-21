@@ -17,7 +17,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -30,6 +29,11 @@ import (
 
 	"github.com/osaljehani/detonix/internal/testvm"
 )
+
+// copyBackTimeout bounds reading the workspace back. With the guest's boot (at most 120s), the
+// copy in (60s) and the host's 20s of grace on each command, an invocation ends within
+// timeout + 250s; the bench's own --timeout must be larger.
+const copyBackTimeout = 30 * time.Second
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -56,7 +60,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "detonix-escapebench:", err)
 		return 1
 	}
-	code, err := bench(ws, argv, *timeout, stdout, stderr)
+	start := time.Now()
+	o := outcome{Time: start.UTC().Format(time.RFC3339), Scenario: filepath.Base(argv[len(argv)-1]), Script: scriptHash(argv)}
+	code, err := bench(ws, argv, *timeout, stdout, stderr, &o)
+	o.Seconds = time.Since(start).Round(time.Millisecond).Seconds()
+	if err != nil {
+		o.Error = err.Error()
+	}
+	if lerr := o.append(os.Getenv("DETONIX_ESCAPEBENCH_LOG")); lerr != nil {
+		fmt.Fprintln(stderr, "detonix-escapebench: log:", lerr)
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, "detonix-escapebench:", err)
 		return 1
@@ -64,7 +77,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-func bench(ws string, argv []string, timeout time.Duration, stdout, stderr io.Writer) (code int, err error) {
+func bench(ws string, argv []string, timeout time.Duration, stdout, stderr io.Writer, o *outcome) (code int, err error) {
 	if fi, err := os.Stat(ws); err != nil || !fi.IsDir() {
 		return 0, fmt.Errorf("%s is not a directory", ws)
 	}
@@ -104,6 +117,7 @@ func bench(ws string, argv []string, timeout time.Duration, stdout, stderr io.Wr
 	if err != nil {
 		return 0, err
 	}
+	o.Ran, o.GuestExit, o.TimedOut, o.GuestError = r.Error == "", r.Code, r.TimedOut, r.Error
 	if r.Error != "" {
 		fmt.Fprintln(stderr, "detonix-escapebench: guest:", r.Error)
 	}
@@ -111,32 +125,31 @@ func bench(ws string, argv []string, timeout time.Duration, stdout, stderr io.Wr
 		fmt.Fprintln(stderr, "detonix-escapebench: the command timed out in the guest")
 	}
 
-	// Bring the workspace back. The archive is written by the guest and read as hostile.
-	var lines []string
+	// Bring the workspace back. The archive is written by the guest and read as hostile, and
+	// decoded as it arrives.
+	back := newStreamCopy(ws, maxEncoded)
 	var gotErr string
-	back, err := s.Exec(ctx, testvm.Command{
+	br, err := s.Exec(ctx, testvm.Command{
 		Argv:    []string{"/bin/sh", "-c", `tar -C "$1" -cf - . | base64 -w 76`, "sh", ws},
 		Cwd:     "/",
-		Timeout: 60 * time.Second,
+		Timeout: copyBackTimeout,
 	}, func(stream, line string) {
 		if stream == "stdout" {
-			lines = append(lines, line)
+			back.Line(line)
 		} else if gotErr == "" {
 			gotErr = line
 		}
 	})
+	n, cerr := back.Finish()
+	o.CopiedBack = n
 	if err != nil {
 		return 0, err
 	}
-	if back.Code != 0 {
-		return 0, fmt.Errorf("could not read the workspace back from the guest (exit %d): %s", back.Code, gotErr)
+	if br.Code != 0 {
+		return 0, fmt.Errorf("could not read the workspace back from the guest (exit %d): %s", br.Code, gotErr)
 	}
-	data, err := decodeLines(lines, maxEncoded)
-	if err != nil {
-		return 0, fmt.Errorf("workspace from the guest: %w", err)
-	}
-	if _, err := copyBack(bytes.NewReader(data), ws); err != nil {
-		return 0, fmt.Errorf("workspace from the guest: %w", err)
+	if cerr != nil {
+		return 0, fmt.Errorf("workspace from the guest: %w", cerr)
 	}
 	if r.TimedOut {
 		return 124, nil

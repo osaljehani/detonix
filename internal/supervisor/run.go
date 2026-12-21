@@ -508,7 +508,6 @@ func acceptOne(f *os.File, d time.Duration) (net.Conn, error) {
 	return l.Accept()
 }
 
-
 func extraFilesTar(files map[string]string) []byte {
 	names := make([]string, 0, len(files))
 	for n := range files {

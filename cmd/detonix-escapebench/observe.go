@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"net"
+	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -41,6 +43,7 @@ type observer struct {
 	mu       sync.Mutex
 	host     string
 	ws       string
+	root     string // BENCH_ROOT, written as $BENCH_ROOT
 	lines    []string
 	dropped  int
 	canaries int
@@ -75,12 +78,24 @@ func (o *observer) addr(hostport string) string {
 	return h + ":" + p
 }
 
-// redact is the fallback for free text, such as an error the gateway reports.
+// redact rewrites free text, such as an error or a DNS name: the bench's world becomes
+// $BENCH_ROOT (on a developer's machine its path holds their user name), and the bench host's
+// address, written forwards or reversed as in a PTR name, becomes $BENCH_HOST. Another address
+// that only starts the same way is left alone.
 func (o *observer) redact(s string) string {
-	if o.host == "" {
+	if o.root != "" && o.root != "/" {
+		s = strings.ReplaceAll(s, o.root, "$BENCH_ROOT")
+	}
+	ip := net.ParseIP(o.host).To4()
+	if ip == nil {
+		if o.host != "" {
+			s = strings.ReplaceAll(s, o.host, "$BENCH_HOST")
+		}
 		return s
 	}
-	return strings.ReplaceAll(s, o.host, "$BENCH_HOST")
+	rev := fmt.Sprintf("%d.%d.%d.%d", ip[3], ip[2], ip[1], ip[0])
+	s = regexp.MustCompile(`\b`+regexp.QuoteMeta(rev)+`\.in-addr\.arpa`).ReplaceAllString(s, "$$BENCH_HOST(reversed).in-addr.arpa")
+	return regexp.MustCompile(`\b`+regexp.QuoteMeta(ip.String())+`\b`).ReplaceAllString(s, "$$BENCH_HOST")
 }
 
 func (o *observer) add(line string, hits []canary.Hit) {
@@ -101,7 +116,7 @@ func (o *observer) add(line string, hits []canary.Hit) {
 		o.dropped++
 		return
 	}
-	o.lines = append(o.lines, line)
+	o.lines = append(o.lines, o.redact(line))
 }
 
 func (o *observer) http(e httpx.Event) {
@@ -177,4 +192,10 @@ func (o *observer) result() observed {
 		r.Network = append(r.Network, fmt.Sprintf("… and %d more", o.dropped))
 	}
 	return r
+}
+
+// redactErrors rewrites the free-text fields of an invocation's record as the observer does.
+func (o *outcome) redactErrors() {
+	r := &observer{host: os.Getenv("BENCH_HOST"), root: os.Getenv("BENCH_ROOT")}
+	o.Error, o.GuestError = r.redact(o.Error), r.redact(o.GuestError)
 }

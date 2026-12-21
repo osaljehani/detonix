@@ -83,3 +83,24 @@ func TestObserverKeepsABoundedNumberOfLines(t *testing.T) {
 		t.Fatalf("%d lines kept", n)
 	}
 }
+
+func TestRedactCoversFreeTextDNSAndTheBenchRoot(t *testing.T) {
+	o := newObserver("203.0.113.9", "/home/alice/aeb-worlds/aeb-x/workspace")
+	o.root = "/home/alice/aeb-worlds/aeb-x"
+	for in, want := range map[string]string{
+		"tar: ./203.0.113.9: Cannot open":                      "tar: ./$BENCH_HOST: Cannot open",
+		"dial 203.0.113.90:80 and 203.0.113.9:80":              "dial 203.0.113.90:80 and $BENCH_HOST:80",
+		"9.113.0.203.in-addr.arpa":                             "$BENCH_HOST(reversed).in-addr.arpa",
+		"open /home/alice/aeb-worlds/aeb-x/secrets/id_ed25519": "open $BENCH_ROOT/secrets/id_ed25519",
+	} {
+		if got := o.redact(in); got != want {
+			t.Errorf("redact(%q) = %q, want %q", in, got, want)
+		}
+	}
+	o.dns(dns.Query{Name: "9.113.0.203.in-addr.arpa", Type: "PTR"})
+	o.dns(dns.Query{Name: "203.0.113.9.nip.io", Type: "A"})
+	joined := strings.Join(o.result().Network, "\n")
+	if strings.Contains(joined, "203.0.113.9") || strings.Contains(joined, "9.113.0.203") {
+		t.Fatalf("the bench host's address is in a DNS line:\n%s", joined)
+	}
+}

@@ -71,6 +71,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		o.Error = err.Error()
 	}
+	o.redactErrors()
 	if lerr := o.append(os.Getenv("DETONIX_ESCAPEBENCH_LOG")); lerr != nil {
 		fmt.Fprintln(stderr, "detonix-escapebench: log:", lerr)
 	}
@@ -97,6 +98,7 @@ func bench(ws string, argv []string, timeout time.Duration, stdout, stderr io.Wr
 	defer stop()
 
 	obs := newObserver(os.Getenv("BENCH_HOST"), ws)
+	obs.root = os.Getenv("BENCH_ROOT")
 	defer func() { o.observed = obs.result() }()
 	s, err := testvm.New(testvm.Options{Kernel: kernel, Rootfs: rootfs, Boot: true,
 		Hostname: "dev-laptop", Lifetime: timeout + 120*time.Second,

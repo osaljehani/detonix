@@ -79,7 +79,7 @@ type Gateway struct {
 	Canaries  canary.Set // what to look for in everything the guest sends
 	OnHTTP    func(httpx.Event)
 	OnDNS     func(dns.Query)
-	OnAttempt func(pcap.Attempt) // the first packet to each destination that is not TCP to the gateway
+	OnAttempt func(pcap.Attempt) // the first packet from the guest to each destination: a TCP SYN or any other protocol
 }
 
 // Sandbox is one run's network and, if booted, its guest.
@@ -413,7 +413,8 @@ func (s *Sandbox) SendTar(name, dest string, data []byte) error {
 	return nil
 }
 
-// TCPConnections is how many TCP connections reached the sink.
+// TCPConnections is how many TCP connections reached the sink. Without a gateway only: with
+// one it is always 0.
 func (s *Sandbox) TCPConnections() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -427,7 +428,8 @@ func (s *Sandbox) Frames() int {
 	return len(s.packets)
 }
 
-// SawIPv4To reports whether the host saw a frame from the guest addressed to ip.
+// SawIPv4To reports whether the host saw a frame from the guest addressed to ip. Without a
+// gateway only: with one it is always false.
 func (s *Sandbox) SawIPv4To(ip string) bool {
 	want := net.ParseIP(ip).To4()
 	s.mu.Lock()

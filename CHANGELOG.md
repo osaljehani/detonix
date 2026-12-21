@@ -1,0 +1,92 @@
+# Changelog
+
+All notable changes to Detonix are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change the command
+line, the run directory layout or the report.
+
+## [Unreleased]
+
+## [0.1.0] – 2026-12-21
+
+The first release: the first milestone, `detonix run`, working end to end on one Linux host for
+Claude Code skills and plugins.
+
+The release carries `detonix` and `detonix-netd` for linux/amd64. The guest kernel, the guest
+image and `detonix-guest` are not in it: build them locally with `images/kernel/build.sh` and
+`images/build.sh`, as the README describes.
+
+### Added
+
+- **MicroVM detonation.** One Firecracker microVM per run, started through the jailer, with its
+  own kernel and a guest that looks like a developer's machine (the `developer` profile) holding
+  planted, per-run fake credentials. A real Claude Code drives the artifact through three
+  scenarios: `session-start`, `use-artifact` and `routine-task`.
+- **Inference gateway.** The guest holds a per-run token, never the real API key. The gateway
+  swaps the token, allows only the Messages API and an allowlist of models, strips
+  provider-hosted tools, reserves request, token and spend budgets before sending, scans every
+  request for planted secrets and records every request and answer.
+- **Simulated network.** DNS, HTTP and HTTPS from the guest end at the gateway, which answers with
+  simulated responses and records what was sent.
+- **eBPF recorder.** Falco with the `modern_ebpf` driver records exec, file and connect events in
+  the guest, behind a `Sensor` interface. The recorder excludes itself by executable path, is
+  checked for life at the end of a run, and reports gaps instead of assuming them empty.
+- **Differential baseline.** The scenarios first run against the clean agent; findings are judged
+  against what that baseline did, so the agent's own behaviour is not reported as the artifact's.
+- **Disk comparison.** A second, clean extractor microVM reads the guest disk and streams a tar;
+  shell profiles, scheduled jobs, services, git hooks and login keys are compared with their state
+  just before the artifact arrived.
+- **Detection rules** (`rules/detect`, 18 rules): exfiltration over HTTP and DNS, uploads, new
+  hosts, local-network and metadata probes, raw sockets, reads of planted secrets, secrets sent to
+  the model, network tools, persistence (shell, disk, agent files) and privilege use, each with a
+  severity and the evidence that triggered it. A verdict of Malicious, Suspicious, No malicious behaviour observed
+  or Inconclusive, with the coverage it rests on.
+- **Replay.** `detonix rerun <id> --replay` repeats a run from its recorded model answers, offline
+  and at no cost.
+- **Reports.** A terminal summary and a static, tabbed HTML report with findings, the timeline,
+  network, inference and disk evidence.
+- **`detonix export`** writes a verified evidence bundle as a tar.
+- `detonix setup` checks every piece a run needs and says how to fix what is missing; `detonix gc`
+  removes resources left behind by dead runs; `detonix ls` lists runs.
+- **Root helper.** `detonix-netd` creates and removes the per-run network namespace and starts
+  Firecracker through the jailer. It accepts four requests, validates names and takes no paths or
+  commands from its caller. `packaging/install-helper.sh` installs it behind a systemd socket only
+  the installing user can reach, printing the hash of every binary before it asks to continue.
+
+### Security
+
+- **Fail-closed isolation.** If KVM or Firecracker is missing the run aborts; there is no weaker
+  mode. Each run has a network namespace holding only `lo` and the guest's tap: no route, no NAT,
+  no bridge, IPv6 off.
+- **Hostile input handling.** Intake size caps on artifacts, read through an `intake` policy.
+  Repositories are fetched with `go-git` into a private directory with no checkout, submodules or
+  hooks. Tars from the guest have their paths cleaned and confined, links and devices recorded but
+  never created, and byte and entry limits enforced.
+- **Evidence integrity.** Evidence is written only by the host process: a hash-chained event log,
+  checked at assessment to end at the record the writer last wrote, and `integrity.sha256` over the
+  run directory.
+- **Report safety.** The HTML report is static, escapes everything, carries a content security
+  policy with no script sources and loads nothing from the network.
+- The findings of an internal security audit (F1–F17) were fixed before this release.
+
+### Known limits
+
+From the [threat model](docs/threat-model.md#residual-risk):
+
+- A flaw in KVM or Firecracker could let a guest run code on the host. The jailer limits what that
+  code can do. Keep the kernel and Firecracker patched.
+- CPU side channels are not mitigated: the reference host runs with SMT and KSM enabled.
+- Inference requests leave the machine by design. Detonix controls and records what they contain;
+  it does not make that channel private.
+- A sample that recognises the sandbox can behave. A clean report is not proof of safety.
+- TLS interception fails against pinned certificates, custom protocols and application-layer
+  encryption. Those connections still cannot leave, and the attempt is logged.
+- cgroup limits, the scratch file size and evidence quotas bound a run, but a run can still make
+  the machine busy.
+- Changes a run makes through the agent's own process to the agent's own files are not judged.
+- Root in the guest can stop or impersonate the recorder; host-side evidence does not depend on it.
+- The project has not been reviewed by anyone outside it. For samples known to be live malware, use
+  a dedicated machine.
+
+[Unreleased]: https://github.com/osaljehani/detonix/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/osaljehani/detonix/releases/tag/v0.1.0

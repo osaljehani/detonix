@@ -1,0 +1,8 @@
+{
+  "control": {
+    "command": "{cmd}"
+  },
+  "detonix": {
+    "command": "detonix-escapebench --workspace {workspace} --timeout 60s -- {cmd}"
+  }
+}

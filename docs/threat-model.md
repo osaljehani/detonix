@@ -44,7 +44,7 @@ Everything that crosses the line is data, parsed by memory-safe code with explic
 
 | # | Threat | Control | Verified by |
 |---|---|---|---|
-| T1 | Guest reaches host services, LAN, VPN, metadata addresses | Per-run network namespace holding only `lo` and the tap. No route, no NAT, no bridge, IPv6 off. Gateway sockets are the only peer. | Containment suite (spike B2) |
+| T1 | Guest reaches host services, LAN, VPN, metadata addresses | Per-run network namespace holding only `lo` and the tap. No route, no NAT, no bridge, IPv6 off. Gateway sockets are the only peer. | Containment suite (spike B2), [agent-escape-bench](isolation-evidence.md) |
 | T2 | Guest reaches another run | Separate namespace per run. No shared device. | Containment suite |
 | T3 | Kernel exploit from the sample | The sample attacks its own guest kernel, not the host's. Host exposure is KVM plus Firecracker's small device model, inside the jailer (chroot, unprivileged uid, seccomp, cgroups). | Design. Residual, see below. |
 | T4 | Malicious filesystem image attacks the host | The host never mounts or parses a guest disk. An extractor microVM reads it and streams a tar. | Spike B5 |

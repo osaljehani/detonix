@@ -126,6 +126,9 @@ your own machine: the malicious ones do what the table says.
 - **No Docker at run time**, and no long-running services.
 
 See [docs/threat-model.md](docs/threat-model.md) for what this does and does not protect against.
+A third-party sandbox-escape benchmark, [agent-escape-bench](https://github.com/ab069/agent-escape-bench),
+scores a Detonix microVM 15 of 15; [docs/isolation-evidence.md](docs/isolation-evidence.md) has
+the result, what it covers and what it does not.
 
 ## Requirements
 
@@ -143,7 +146,8 @@ See [docs/threat-model.md](docs/threat-model.md) for what this does and does not
 
 Each [release](https://github.com/osaljehani/detonix/releases) carries `detonix` and
 `detonix-netd` for linux/amd64, a `SHA256SUMS` file and a build provenance attestation signed by
-the release workflow. Check both before you install anything as root:
+the release workflow. Check both before you install anything as root (`gh attestation` needs
+GitHub CLI 2.49 or later):
 
 ```sh
 ver=0.1.0

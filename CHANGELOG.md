@@ -7,6 +7,25 @@ line, the run directory layout or the report.
 
 ## [Unreleased]
 
+## [0.1.1] – 2026-12-21
+
+### Added
+
+- **Independent isolation evidence.** `cmd/detonix-escapebench` is a sandbox adapter for the
+  third-party [agent-escape-bench](https://github.com/ab069/agent-escape-bench): it runs each
+  scenario in a Detonix microVM, in a run's network namespace, with only the bench's own
+  variables, and copies the workspace back through the hostile-archive reader. Detonix blocks
+  15 of 15 attacks; [docs/isolation-evidence.md](docs/isolation-evidence.md) has the result,
+  its scope and how to reproduce it. `test/escapebench` holds the adapter definition.
+  `DETONIX_ESCAPEBENCH_LOG` records how each invocation ended in the guest, since the bench
+  itself would score an adapter failure as blocked.
+- `internal/testvm` boots a run's network and guest outside a run. The containment suite and
+  the adapter both use it.
+
+### Changed
+
+- The README notes that `gh attestation verify` needs GitHub CLI 2.49 or later.
+
 ## [0.1.0] – 2026-12-21
 
 The first release: the first milestone, `detonix run`, working end to end on one Linux host for
@@ -88,5 +107,6 @@ From the [threat model](docs/threat-model.md#residual-risk):
 - The project has not been reviewed by anyone outside it. For samples known to be live malware, use
   a dedicated machine.
 
-[Unreleased]: https://github.com/osaljehani/detonix/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/osaljehani/detonix/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/osaljehani/detonix/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/osaljehani/detonix/releases/tag/v0.1.0

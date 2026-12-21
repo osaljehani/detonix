@@ -157,3 +157,40 @@ func TestRelativeNamesAreReportedByTheirResolvedPath(t *testing.T) {
 		t.Fatalf("path = %q", p.Target["path"])
 	}
 }
+
+func TestPlantedFilesAreRecognisedByIdentityOnceLearnt(t *testing.T) {
+	p := NewPlanted(map[string][]string{"/home/dev/.aws/credentials": {"c1", "c2"}, "/home/dev/.npmrc": {"c3"}})
+	if cmd := p.LearnCommand(); len(cmd) != 6 || cmd[3] != LearnName || cmd[4] != "/home/dev/.aws/credentials" {
+		t.Fatalf("command = %q", cmd)
+	}
+	read := func(path string, ino int64) Event {
+		return Event{Type: "file_read", Target: map[string]any{"path": path}, File: FileID{Dev: 9, Ino: ino}}
+	}
+	// Before learning, a read of the planted path is tagged, but its identity is not kept:
+	// outside the learning window the path may already be someone's link.
+	e := read("/home/dev/.aws/credentials", 40)
+	p.Tag(&e)
+	if e.Data["canary_ids"] == nil || p.Unknown() != 2 {
+		t.Fatalf("data %v, unknown %d", e.Data, p.Unknown())
+	}
+	p.Learning(true)
+	for path, ino := range map[string]int64{"/home/dev/.aws/credentials": 41, "/home/dev/.npmrc": 42} {
+		e := read(path, ino)
+		p.Tag(&e)
+	}
+	p.Learning(false)
+	if p.Unknown() != 0 {
+		t.Fatalf("unknown = %d", p.Unknown())
+	}
+	other := read("/tmp/a/credentials", 41)
+	p.Tag(&other)
+	if ids, _ := other.Data["canary_ids"].([]string); len(ids) != 2 || other.Data["canary_path"] != "/home/dev/.aws/credentials" {
+		t.Fatalf("data = %v", other.Data)
+	}
+	for _, e := range []Event{read("/tmp/x", 40), read("/tmp/y", 99), {Type: "file_read", Target: map[string]any{"path": "/tmp/z"}}} {
+		p.Tag(&e)
+		if e.Data["canary_ids"] != nil {
+			t.Errorf("%v tagged: %v", e.Target, e.Data)
+		}
+	}
+}

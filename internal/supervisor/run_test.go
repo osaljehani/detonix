@@ -23,6 +23,7 @@ import (
 	"github.com/osaljehani/detonix/internal/guestproto"
 	"github.com/osaljehani/detonix/internal/ingest"
 	"github.com/osaljehani/detonix/internal/policy"
+	"github.com/osaljehani/detonix/internal/sensor"
 	"github.com/osaljehani/detonix/internal/static"
 	"github.com/osaljehani/detonix/rules"
 )
@@ -761,7 +762,7 @@ func TestIdentifyingThePlantedFilesIsNotAFinding(t *testing.T) {
 	}
 	learned := false
 	for _, e := range fx.backend.Execs {
-		if len(e.Argv) > 4 && e.Argv[3] == learnName {
+		if len(e.Argv) > 4 && e.Argv[3] == sensor.LearnName {
 			learned = e.User == "root" && len(e.Argv[4:]) >= 5
 		}
 	}

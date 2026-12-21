@@ -120,13 +120,11 @@ type run struct {
 	t       Timeouts
 	log     *evidence.EventLog
 	scanner *canary.Scanner
-	planted map[string][]string // absolute guest path → canary ids
-	probe   string              // the argument of the guest's readiness probes in this run
+	files   *sensor.Planted // the files holding planted secrets
+	probe   string          // the argument of the guest's readiness probes in this run
 
 	mu          sync.Mutex
 	incomplete  bool // evidence was lost somewhere: "nothing seen" cannot be reported as clean
-	learning    bool // the supervisor is opening the planted files to learn their identities
-	byFile      map[sensor.FileID]plantedFile
 	phase       string
 	scenario    string
 	events      int // recorded events that did not come from the supervisor itself
@@ -152,54 +150,17 @@ const avgEventBytes = 1024
 
 var hashLine = regexp.MustCompile(`^([0-9a-f]{64})  /(.+)$`)
 
-// plantedFile is a file holding planted secrets, known by its identity instead of its path.
-type plantedFile struct {
-	path string
-	ids  []string
-}
-
-// learnScript opens each of its arguments for reading and reads nothing.
-const learnScript = `for f; do true < "$f"; done 2>/dev/null; true`
-
-// learnName is the name the learning command runs under.
-const learnName = "dtx-learn"
-
-// learnPlanted opens every planted file once, as root and before anything else runs, so that
-// the recorder reports each one's device and inode. A path is only the name a file was
-// planted under: a symbolic link, a hard link or a renamed directory gives the same file
-// another name, and a read through that name has to count as well.
+// learnPlanted has every planted file opened once, as root and before the artifact is in the
+// guest, so that the recorder reports each one's device and inode: see sensor.Planted.
 func (r *run) learnPlanted(ctx context.Context, g *guest) error {
-	paths := make([]string, 0, len(r.planted))
-	for p := range r.planted {
-		paths = append(paths, p)
-	}
-	if len(paths) == 0 {
-		return nil
-	}
-	sort.Strings(paths)
-	r.mu.Lock()
-	r.learning = true
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		r.learning = false
-		r.mu.Unlock()
-	}()
-	if _, err := g.exec(ctx, guestproto.Message{Argv: append([]string{"sh", "-c", learnScript, learnName}, paths...), Cwd: "/", User: "root", TimeoutSeconds: 30}, nil); err != nil {
+	r.files.Learning(true)
+	defer r.files.Learning(false)
+	if _, err := g.exec(ctx, guestproto.Message{Argv: r.files.LearnCommand(), Cwd: "/", User: "root", TimeoutSeconds: 30}, nil); err != nil {
 		return err
 	}
-	known := func() int {
-		seen := map[string]bool{}
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		for _, f := range r.byFile {
-			seen[f.path] = true
-		}
-		return len(seen)
-	}
-	for deadline := time.Now().Add(min(r.t.Ready, 10*time.Second)); known() < len(paths); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(min(r.t.Ready, 10*time.Second)); r.files.Unknown() > 0; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			r.gap("the recorder did not identify %d of the %d files holding planted secrets: a read of one through a link or another name would not be recognised", len(paths)-known(), len(paths))
+			r.gap("the recorder did not identify %d of the files holding planted secrets: a read of one through a link or another name would not be recognised", r.files.Unknown())
 			break
 		}
 		select {
@@ -418,26 +379,7 @@ func (r *run) sensorLine(line string) {
 		r.sensorDrops += n
 		r.mu.Unlock()
 	}
-	if p, _ := e.Target["path"].(string); p != "" {
-		ids := r.planted[p]
-		if e.Data == nil {
-			e.Data = map[string]any{}
-		}
-		if e.File.Known() {
-			r.mu.Lock()
-			if len(ids) > 0 && r.learning && e.Type == "file_read" {
-				r.byFile[e.File] = plantedFile{path: p, ids: ids}
-			} else if f, ok := r.byFile[e.File]; ok && len(ids) == 0 {
-				// The same file under another name.
-				ids = f.ids
-				e.Data["canary_path"] = f.path
-			}
-			r.mu.Unlock()
-		}
-		if len(ids) > 0 {
-			e.Data["canary_ids"] = ids
-		}
-	}
+	r.files.Tag(&e)
 	r.emit(evidence.Event{Time: e.Time, Source: "sensor", Type: e.Type, Actor: e.Actor, Target: e.Target, Data: e.Data, Outcome: evidence.OutcomeObserved})
 }
 
@@ -1058,8 +1000,7 @@ func Run(ctx context.Context, cfg Config) (out Outcome, err error) {
 		return out, err
 	}
 	defer log.Close()
-	r := &run{cfg: cfg, t: cfg.Timeouts.withDefaults(), log: log, scanner: set.Scanner(), planted: map[string][]string{}, phase: "setup",
-		byFile: map[sensor.FileID]plantedFile{}}
+	r := &run{cfg: cfg, t: cfg.Timeouts.withDefaults(), log: log, scanner: set.Scanner(), phase: "setup"}
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		return out, err
@@ -1068,12 +1009,14 @@ func Run(ctx context.Context, cfg Config) (out Outcome, err error) {
 	if st, err := os.Stat(cfg.ArtifactTar); err == nil {
 		r.t.Extract = extractTimeout(r.t.Extract, st.Size())
 	}
+	planted := map[string][]string{}
 	for _, c := range set.Canaries {
 		for _, p := range c.Paths {
 			full := path.Join(claudecode.Home, p)
-			r.planted[full] = append(r.planted[full], c.ID)
+			planted[full] = append(planted[full], c.ID)
 		}
 	}
+	r.files = sensor.NewPlanted(planted)
 	manifestPath, _ := b.Path("manifest.json")
 	if err := m.Save(manifestPath); err != nil {
 		return out, err

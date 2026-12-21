@@ -19,8 +19,8 @@ line, the run directory layout or the report.
 
 - **The bench result now comes from CI, against the real gateway.** The `escape-bench`
   workflow scores Detonix with agent-escape-bench's own GitHub Action on a GitHub-hosted
-  runner, building the guest kernel and image from source, for every release tag and weekly:
-  15 of 15 blocked. It runs the containment suite on the same build first.
+  runner, building the guest kernel and image from source: 15 of 15
+  blocked. It runs the containment suite on the same build first.
 - `detonix-escapebench` now serves each scenario's network with the run's own gateway
   (interception, simulation, DNS sink, canary scanning; no inference) and runs the eBPF recorder
   in the guest. Its log records what they saw, with the bench host's address redacted: the

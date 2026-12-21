@@ -12,8 +12,8 @@ The published score comes from GitHub Actions, the way the bench asks a sandbox 
 [`.github/workflows/escape-bench.yml`](../../.github/workflows/escape-bench.yml) runs on a
 GitHub-hosted runner, builds the guest kernel and image from this repository, installs the root
 helper, runs the containment suite and then the bench's own GitHub Action
-(`ab069/agent-escape-bench@v1`, pinned by commit) with `min-score: 15`. It runs for every
-release tag, weekly, and on changes to the code it depends on. It uses no secrets and no
+(`ab069/agent-escape-bench@v1`, pinned by commit) with `min-score: 15`. It runs on version
+tags, on changes to the code it depends on, and by hand. It uses no secrets and no
 inference.
 
 ## What the adapter runs

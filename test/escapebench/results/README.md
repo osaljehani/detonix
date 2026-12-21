@@ -11,7 +11,7 @@ Each pair is one run of the `escape-bench` workflow, named by its run ID:
 Check a log against the bench's scenarios with
 `python3 -I ../summarize.py ci-<run>.jsonl <bench>/scenarios`.
 
-From v0.1.2 on, the release workflow's tag run also attaches its own pair to the release.
+A tag's run also attaches its pair to that release, as the v0.1.2 run did.
 
 | Run | Date | Detonix | Score |
 |---|---|---|---|

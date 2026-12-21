@@ -7,6 +7,12 @@ line, the run directory layout or the report.
 
 ## [Unreleased]
 
+### Changed
+
+- The `escape-bench` workflow no longer runs on a weekly schedule. It still runs on version
+  tags, on changes to the code it depends on, and by hand.
+- The README no longer carries an agent-escape-bench badge.
+
 ## [0.1.2] – 2026-12-21
 
 ### Changed

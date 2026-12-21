@@ -13,6 +13,9 @@ make olddefconfig >/dev/null
 for want in BPF_JIT DEBUG_INFO_BTF FTRACE_SYSCALLS KPROBES BPF_EVENTS; do
     grep -q "^CONFIG_$want=y" .config || { echo "config option $want did not stick" >&2; exit 1; }
 done
+for unwanted in IO_URING; do
+    if grep -q "^CONFIG_$unwanted=y" .config; then echo "config option $unwanted is still on" >&2; exit 1; fi
+done
 make -j"$(nproc)" vmlinux 2>&1 | tail -5
 strip --strip-debug -o /out/vmlinux vmlinux
 cp .config /out/config

@@ -2,17 +2,21 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/osaljehani/detonix/internal/guestproto"
-	"github.com/osaljehani/detonix/internal/sensor"
 )
 
 const (
@@ -63,6 +67,31 @@ func applyJob(j *guestproto.Job) {
 	}
 }
 
+// selfPID is where the recording rules name the recorder's own process. The rules cannot
+// name it by path: /usr/bin/falco is an ordinary program that anyone in the guest may start,
+// with their own code loaded into it, and whatever ran under that name would go unrecorded.
+const selfPID = "__DTX_FALCO_PID__"
+
+// falcoStart writes the recorder's own process id into the rules and then becomes the
+// recorder, so that the id is known before the rules are read and is still right afterwards.
+const falcoStart = `sed -i "s/` + selfPID + `/$$/g" "$1" && ! grep -q ` + selfPID + ` "$1" && exec falco -c "$2"`
+
+// probeArg is the argument of this run's readiness probes. The host chooses it; a host that
+// did not gets one made up here, never a fixed one.
+func probeArg(j *guestproto.Job) string {
+	if len(j.Probe) >= 16 {
+		return j.Probe
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return "dtx-probe-" + hex.EncodeToString(b)
+}
+
+// pinned reports whether the rules exclude exactly the process pid as the recorder.
+func pinned(rules []byte, pid int) bool {
+	return !bytes.Contains(rules, []byte(selfPID)) && regexp.MustCompile(`\bproc\.pid=`+strconv.Itoa(pid)+`\b`).Match(rules)
+}
+
 // startSensor starts the recorder and proves that it records before returning. Falco logs
 // that it has opened its source before its probes are attached, so readiness is shown the
 // only reliable way: start marker processes until one of them comes back as an event.
@@ -71,13 +100,14 @@ func startSensor(j *guestproto.Job, send func(guestproto.Message) error) string 
 		return "the guest kernel has no BTF"
 	}
 	_ = os.MkdirAll(falcoDir, 0o755)
-	if err := os.WriteFile(filepath.Join(falcoDir, "falco.yaml"), []byte(j.FalcoConfig), 0o644); err != nil {
+	cfgPath, rulesPath := filepath.Join(falcoDir, "falco.yaml"), filepath.Join(falcoDir, "recording.yaml")
+	if err := os.WriteFile(cfgPath, []byte(j.FalcoConfig), 0o644); err != nil {
 		return err.Error()
 	}
-	if err := os.WriteFile(filepath.Join(falcoDir, "recording.yaml"), []byte(j.FalcoRules), 0o644); err != nil {
+	if err := os.WriteFile(rulesPath, []byte(j.FalcoRules), 0o644); err != nil {
 		return err.Error()
 	}
-	falco := exec.Command("falco", "-c", filepath.Join(falcoDir, "falco.yaml"))
+	falco := exec.Command("/bin/sh", "-c", falcoStart, "falco", rulesPath, cfgPath)
 	stdout, err := falco.StdoutPipe()
 	if err != nil {
 		return err.Error()
@@ -86,6 +116,7 @@ func startSensor(j *guestproto.Job, send func(guestproto.Message) error) string 
 	if err := falco.Start(); err != nil {
 		return "start falco: " + err.Error()
 	}
+	probe := probeArg(j)
 	sawProbe := make(chan struct{})
 	ended := make(chan struct{})
 	go func() {
@@ -95,7 +126,9 @@ func startSensor(j *guestproto.Job, send func(guestproto.Message) error) string 
 		for {
 			line, err := r.ReadString('\n')
 			if len(line) > 1 {
-				if strings.Contains(line, sensor.ProbeArg) {
+				// Only this run's probes are kept back. The nonce is known to nobody else in the
+				// guest, so nothing else can ride along.
+				if strings.Contains(line, probe) {
 					if !seen {
 						seen = true
 						close(sawProbe)
@@ -112,9 +145,12 @@ func startSensor(j *guestproto.Job, send func(guestproto.Message) error) string 
 	}()
 	deadline := time.After(30 * time.Second)
 	for {
-		_ = exec.Command("/bin/true", sensor.ProbeArg).Run()
+		_ = exec.Command("/bin/true", probe).Run()
 		select {
 		case <-sawProbe:
+			if rules, err := os.ReadFile(rulesPath); err != nil || !pinned(rules, falco.Process.Pid) {
+				return "the recording rules do not name the recorder's own process"
+			}
 			return "ok"
 		case <-ended:
 			return "falco exited during start-up"

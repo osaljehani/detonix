@@ -158,7 +158,7 @@ func (o *observer) attempt(a pcap.Attempt) {
 // workspace are listed, as a run's detection would see them; everything is counted.
 func (o *observer) sensor(line string) {
 	e, ok := sensor.Parse(line)
-	if !ok || sensor.IsProbe(e) {
+	if !ok { // the sandbox keeps its own readiness probes back
 		return
 	}
 	o.mu.Lock()

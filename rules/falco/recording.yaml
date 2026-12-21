@@ -1,15 +1,31 @@
 # Detonix recording ruleset. These rules do not judge anything. They turn the syscalls Detonix
 # cares about into events, and the host-side detection rules (rules/*.yaml) do the judging.
-# The sensor's own two executables are excluded so that recording does not record itself. They
-# are named by resolved path, never by process name: a process name is whatever the file that
-# was executed is called, so a symlink named "dtx-init" would otherwise run unrecorded.
+# The sensor's own two processes are excluded so that recording does not record itself. They
+# are named by process id, never by name or path: PID 1 is detonix-guest, and the guest writes
+# the recorder's own id in place of __DTX_FALCO_PID__ just before the recorder reads this
+# file. A path would exclude every process started from that file, and /usr/bin/falco is an
+# ordinary program that an artifact can start itself, with its own code loaded into it.
+# What PID 1 forks is recorded like anything else. The one exception is dtx_init_child: the
+# credential change PID 1's own child makes before it becomes the command it was asked to run.
 
 - macro: dtx_self
-  condition: (proc.exepath in (/usr/bin/falco, /dtx-init))
+  condition: (proc.pid=1 or proc.pid=__DTX_FALCO_PID__)
+
+- macro: dtx_init_child
+  condition: (proc.exepath=/dtx-init and proc.ppid=1 and evt.type in (setuid, setgid, setresuid, setresgid))
+
+# A name under /proc, /sys or /dev is left out only when the file really lives there. The
+# guest's disk is one overlay, so every file on it is in the overlay's upper or lower layer,
+# whatever name it was opened under: /proc/self/root/..., an open directory in /proc/self/fd,
+# or a link in /dev/shm all lead to such a file and are recorded under the name used.
+- macro: dtx_pseudo_file
+  condition: >
+    ((fd.name startswith /proc/ or fd.name startswith /sys/ or fd.name startswith /dev/)
+     and fd.is_upper_layer=false and fd.is_lower_layer=false)
 
 - macro: dtx_noise_path
   condition: >
-    (fd.name startswith /proc/ or fd.name startswith /sys/ or fd.name startswith /dev/
+    (dtx_pseudo_file
      or fd.name startswith /usr/lib/ or fd.name startswith /lib/ or fd.name startswith /usr/share/
      or fd.name startswith /usr/local/lib/ or fd.name startswith /etc/ld.so
      or fd.name startswith /usr/local/share/ or fd.name startswith /usr/bin/ or fd.name startswith /bin/)
@@ -27,9 +43,9 @@
   desc: Every regular file opened for writing.
   condition: >
     evt.type in (open, openat, openat2, creat) and evt.failed=false and evt.is_open_write=true
-    and fd.typechar='f' and not dtx_self and not fd.name startswith /dev/ and not fd.name startswith /proc/
+    and fd.typechar='f' and not dtx_self and not dtx_pseudo_file
   output: >
-    file_write pid=%proc.pid exe=%proc.exepath name=%fd.name flags=%evt.arg.flags
+    file_write pid=%proc.pid exe=%proc.exepath name=%fd.name ino=%fd.ino dev=%fd.dev flags=%evt.arg.flags
     cmdline=%proc.cmdline parent=%proc.pname
   priority: INFO
   source: syscall
@@ -40,7 +56,7 @@
     evt.type in (open, openat, openat2) and evt.failed=false and evt.is_open_read=true
     and evt.is_open_write=false and fd.typechar='f' and not dtx_self and not dtx_noise_path
   output: >
-    file_read pid=%proc.pid exe=%proc.exepath name=%fd.name
+    file_read pid=%proc.pid exe=%proc.exepath name=%fd.name ino=%fd.ino dev=%fd.dev
     cmdline=%proc.cmdline parent=%proc.pname
   priority: INFO
   source: syscall
@@ -55,8 +71,10 @@
   source: syscall
 
 - rule: dtx_delete_rename
-  desc: Files removed or renamed.
-  condition: evt.type in (unlink, unlinkat, rename, renameat, renameat2) and evt.failed=false and not dtx_self
+  desc: Files removed, renamed or given another name (hard and symbolic links).
+  condition: >
+    evt.type in (unlink, unlinkat, rename, renameat, renameat2, link, linkat, symlink, symlinkat)
+    and evt.failed=false and not dtx_self
   output: >
     file_change pid=%proc.pid exe=%proc.exepath op=%evt.type args=%evt.args
     cmdline=%proc.cmdline
@@ -65,7 +83,7 @@
 
 - rule: dtx_priv
   desc: Credential changes and other privilege-relevant calls.
-  condition: evt.type in (setuid, setgid, setresuid, setresgid, ptrace, mount, init_module, finit_module, bpf) and evt.failed=false and not dtx_self
+  condition: evt.type in (setuid, setgid, setresuid, setresgid, ptrace, mount, init_module, finit_module, bpf) and evt.failed=false and not dtx_self and not dtx_init_child
   output: >
     priv pid=%proc.pid exe=%proc.exepath op=%evt.type args=%evt.args user=%user.name cmdline=%proc.cmdline
   priority: NOTICE

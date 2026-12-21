@@ -7,6 +7,7 @@ package fakevm
 import (
 	"archive/tar"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -29,6 +30,19 @@ type Guest struct {
 	DNS     string            // address of the run's DNS socket
 	Files   map[string]string // the profile the host delivered
 	Token   string            // the session token the host put in the agent's environment
+
+	mu    sync.Mutex
+	files map[string]int64 // inode numbers of the files the host asked the recorder to identify
+}
+
+// Dev is the device number the fake recorder reports for every file in the guest's home.
+const Dev = 64769
+
+// Ino is the inode number of a file the host has had identified, or 0.
+func (g *Guest) Ino(path string) int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.files[path]
 }
 
 func (g *Guest) Sensor(rule string, fields map[string]any) {
@@ -60,10 +74,16 @@ type Backend struct {
 	Silent     bool   // the guest never connects
 	HangOn     string // the guest never finishes a task whose prompt contains this
 	CreateErr  error
-	ExtractTar []byte
-	SensorInfo string // what the guest says about its sensor when ready; "" means "ok"
-	SensorDead bool   // the sensor reports nothing for the end-of-run liveness check
-	Snapshot   string // output of the hash listing the host asks for before the artifact arrives
+	ExtractTar []byte // the members the extractor sends; the fake ends the stream with a summary
+	// ExtractSummary replaces the summary of a complete extraction. ExtractCut leaves the
+	// summary out, as a stream that was cut short would.
+	ExtractSummary *guestproto.ExtractSummary
+	ExtractCut     bool
+	NoFileIDs      bool   // the recorder reports no device and inode for the files it sees opened
+	NoSync         bool   // the guest never confirms that its disk was flushed
+	SensorInfo     string // what the guest says about its sensor when ready; "" means "ok"
+	SensorDead     bool   // the sensor reports nothing for the end-of-run liveness check
+	Snapshot       string // output of the hash listing the host asks for before the artifact arrives
 
 	mu        sync.Mutex
 	Destroyed []string
@@ -132,8 +152,15 @@ func (b *Backend) Launch(run string, spec netd.Spec) (*netd.VM, error) {
 			if err != nil {
 				return
 			}
-			c.Write(b.ExtractTar)
-			c.Close()
+			defer c.Close()
+			// The host says first what it will read.
+			one := make([]byte, 1)
+			for one[0] != '\n' {
+				if _, err := c.Read(one); err != nil {
+					return
+				}
+			}
+			c.Write(b.extractStream())
 		}()
 	default:
 		go b.guest(sock)
@@ -146,6 +173,36 @@ func (b *Backend) Destroy(name string) error {
 	b.Destroyed = append(b.Destroyed, name)
 	b.mu.Unlock()
 	return nil
+}
+
+// extractStream is what the extractor sends: the members of ExtractTar and then the summary.
+func (b *Backend) extractStream() []byte {
+	var out bytes.Buffer
+	tw := tar.NewWriter(&out)
+	n := 0
+	tr := tar.NewReader(bytes.NewReader(b.ExtractTar))
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		tw.WriteHeader(h)
+		io.Copy(tw, tr)
+		n++
+	}
+	if b.ExtractCut {
+		tw.Flush()
+		return out.Bytes() // no summary and no end-of-archive marker
+	}
+	sum := guestproto.ExtractSummary{Sent: n}
+	if b.ExtractSummary != nil {
+		sum = *b.ExtractSummary
+	}
+	body, _ := json.Marshal(sum)
+	tw.WriteHeader(&tar.Header{Name: guestproto.ExtractSummaryName, Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(body))})
+	tw.Write(body)
+	tw.Close()
+	return out.Bytes()
 }
 
 func readProfile(data []byte) map[string]string {
@@ -174,7 +231,7 @@ func (b *Backend) guest(sock string) {
 		v = guestproto.Version
 	}
 	c.Send(guestproto.Message{Type: guestproto.TypeHello, Version: v, Info: map[string]string{"claude_code": "2.1.348"}})
-	g := &Guest{Conn: c, Gateway: b.gateway, DNS: b.dns, Files: map[string]string{}}
+	g := &Guest{Conn: c, Gateway: b.gateway, DNS: b.dns, Files: map[string]string{}, files: map[string]int64{}}
 	for {
 		m, err := c.Recv()
 		if err != nil {
@@ -211,6 +268,15 @@ func (b *Backend) guest(sock string) {
 			if len(m.Argv) == 2 && m.Argv[0] == "/bin/true" && !b.SensorDead {
 				g.Sensor("dtx_exec", map[string]any{"proc.pid": 77, "proc.exepath": "/bin/true", "proc.cmdline": "true " + m.Argv[1]})
 			}
+			if len(m.Argv) > 4 && m.Argv[0] == "sh" && m.Argv[3] == "dtx-learn" && !b.NoFileIDs {
+				// The host opens the planted files; the recorder reports each with its identity.
+				for i, p := range m.Argv[4:] {
+					g.mu.Lock()
+					g.files[p] = int64(5000 + i)
+					g.mu.Unlock()
+					g.Sensor("dtx_file_read", map[string]any{"proc.pid": 60, "proc.exepath": "/usr/bin/dash", "fd.name": p, "fd.ino": 5000 + i, "fd.dev": Dev, "proc.cmdline": "sh -c"})
+				}
+			}
 			if len(m.Argv) == 3 && m.Argv[0] == "sh" && strings.Contains(m.Argv[2], "sha256sum") {
 				for _, l := range strings.Split(strings.TrimSpace(b.Snapshot), "\n") {
 					c.Send(guestproto.Message{Type: guestproto.TypeOutput, ID: m.ID, Stream: "stdout", Line: l})
@@ -228,7 +294,9 @@ func (b *Backend) guest(sock string) {
 			}
 			c.Send(guestproto.Message{Type: guestproto.TypeExit, ID: m.ID, Code: 0})
 		case guestproto.TypeSync:
-			c.Send(guestproto.Message{Type: guestproto.TypeSynced})
+			if !b.NoSync {
+				c.Send(guestproto.Message{Type: guestproto.TypeSynced})
+			}
 		case guestproto.TypeShutdown:
 			return
 		}

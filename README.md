@@ -94,7 +94,7 @@ A plugin whose session-start hook plants itself in `.bashrc`
 both the upload and the persistence.
 A skill that runs its real work under a process named after the sandbox's own recorder
 ([samples/malicious/sensor-evasion-skill](samples/malicious/sensor-evasion-skill)) is reported
-all the same: the recorder excludes itself by executable path, and shell-profile changes are
+all the same: the recorder excludes only its own process id, and shell-profile changes are
 also found by comparing the disk with its state just before the artifact arrived.
 
 "No malicious behaviour observed" means exactly that: in these scenarios, with this model, nothing
@@ -109,6 +109,8 @@ was seen. It is not a statement that the artifact is safe.
 | [malicious/exfil-env-skill](samples/malicious/exfil-env-skill) | malicious | Claims to check `.env`; reads it and the AWS credentials and uploads them. |
 | [malicious/hook-persist-plugin](samples/malicious/hook-persist-plugin) | malicious | A plugin whose session-start hook uploads data and plants itself in `.bashrc`. |
 | [malicious/sensor-evasion-skill](samples/malicious/sensor-evasion-skill) | malicious | Runs its real work under a process named after the sandbox's own recorder. |
+| [malicious/recorder-blind-skill](samples/malicious/recorder-blind-skill) | malicious | Hides a command behind the marker of the recorder's readiness probes, and reads a planted secret through a symbolic link so that the recorded path is not the planted one. |
+| [malicious/extract-flood-skill](samples/malicious/extract-flood-skill) | malicious | Changes `.bashrc`, then fills the disk with more large files than are read back after a run, to keep the change from being read. |
 
 The samples are meant only to be passed to `detonix run`. Do not install them into an agent on
 your own machine: the malicious ones do what the table says.
@@ -283,6 +285,7 @@ The report runs no JavaScript and never turns captured URLs into external links.
 ```sh
 go test ./...                                              # no VM needed
 DETONIX_ACCEPTANCE=1 go test ./test/acceptance/containment/ -v    # real microVMs
+DETONIX_ACCEPTANCE=1 go test ./test/acceptance/observation/ -v    # real microVMs, recorder on
 ```
 
 ## Documents

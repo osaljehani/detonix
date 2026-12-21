@@ -7,7 +7,55 @@ line, the run directory layout or the report.
 
 ## [Unreleased]
 
+### Security
+
+A review of what a sample can do *to the observation* (not to the host: nothing here is an
+escape) found ways to act in the guest, without root, and still be reported as
+`No malicious behaviour observed`. All of them are closed, each with a test on a real microVM
+(`test/acceptance/observation`). **The guest image and kernel must be rebuilt**
+(`images/kernel/build.sh`, `images/build.sh`); an older image is refused.
+
+- **The recorder knew itself by the path of its executable.** `/usr/bin/falco` is an ordinary
+  program, so anything started from it, for instance with `LD_PRELOAD`, ran unrecorded. The
+  recording rules now leave out PID 1 and the recorder's own process id, which the guest writes
+  into them as the recorder starts, and nothing else.
+- **A fixed readiness marker hid commands.** Every recorder line containing `dtx-sensor-ready`
+  was dropped, so one extra argument made a command invisible. The probe's argument is now a
+  random value the host chooses for each run, and only the probe itself is left out.
+- **A planted secret was recognised only by its path.** Read through a symbolic link, a hard
+  link or a renamed directory it was recorded but not counted as a secret read. Planted files
+  are now also recognised by device and inode, and links are recorded.
+- **Files opened under a `/proc` or `/dev` name were not recorded.** The recorder leaves out
+  what lives in `/proc`, `/sys` and `/dev`, and decided that by the name alone, so
+  `/proc/self/root/home/dev/.aws/credentials` or a link in `/dev/shm` was read or written
+  unseen. It now leaves such a name out only when the file is not on the guest's disk.
+- **Replacing a directory that holds persistence was not a finding.** Swapping `~/.config/systemd`,
+  `~/.ssh` or `~/.claude` for a link to another directory, or renaming one into place, put files
+  there without any write under a name the rules know. `DTX-PERSIST-SHELL` and
+  `DTX-PERSIST-AGENT` now match the change to the directory itself.
+- **io_uring bypassed the recorder.** The guest kernel is built without it.
+- **A failed or flooded disk read-back was a footnote.** A sample could fill the disk so that
+  the files that matter were never read, and the run still ended clean. The extractor now sends
+  the persistence locations first, keeps to a budget the host gives it, and ends its stream with
+  a summary of what it left out; a stream without the summary is a failure.
+- **Lost evidence now always means incomplete coverage**, so a run with no findings ends
+  `Inconclusive`: a disk that was not read back in full, a disk flush the guest did not confirm,
+  a full packet capture, a full list of network attempts, and recorder events the recorder
+  reports as dropped.
+- A guest that reported the end of one command more than once could stall the host's reading
+  of everything else it sent.
+
+### Added
+
+- `samples/malicious/recorder-blind-skill` and `samples/malicious/extract-flood-skill`, test
+  fixtures for the above.
+- `internal/persist`: the one list of persistence locations, used for the snapshot before the
+  artifact arrives, for what is kept from the disk and for what the extractor reads first, and
+  checked against the detection rules by a test.
+
 ### Changed
+
+- The guest protocol version is 2.
 
 - The `escape-bench` workflow no longer runs on a weekly schedule. It still runs on version
   tags, on changes to the code it depends on, and by hand.

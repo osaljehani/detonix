@@ -118,14 +118,41 @@ func TestInstallingAPluginMayEditAgentSettingsButATaskMayNot(t *testing.T) {
 	}
 }
 
-func TestRecorderDoesNotExcludeProcessesByAnAttackerChosenName(t *testing.T) {
+// The recorder may leave out only itself, and "itself" has to be something an artifact cannot
+// become. A process name is whatever the executed file is called, and a path is every process
+// started from that file, including one an artifact starts with its own code loaded into it.
+func TestRecorderExcludesOnlyItsOwnProcessIDs(t *testing.T) {
 	b, _ := Files.ReadFile("falco/recording.yaml")
 	s := string(b)
-	if strings.Contains(s, "proc.name in") {
+	if strings.Contains(s, "proc.name in") || strings.Contains(s, "proc.name=") {
 		t.Fatal("the recorder excludes processes by name: a symlink called dtx-init or falco would run unrecorded")
 	}
-	if !strings.Contains(s, "proc.exepath in (/usr/bin/falco, /dtx-init)") {
-		t.Fatal("the recorder must exclude only its own executables, by resolved path")
+	if !strings.Contains(s, "condition: (proc.pid=1 or proc.pid=__DTX_FALCO_PID__)") {
+		t.Fatal("the recorder must exclude itself by process id, which the guest fills in at start")
+	}
+	if strings.Contains(s, "/usr/bin/falco") && strings.Contains(s, "proc.exepath in (/usr/bin/falco") {
+		t.Fatal("the recorder excludes everything started from /usr/bin/falco")
+	}
+	// Every use of an executable path as an exclusion, apart from the one narrow clause for
+	// PID 1's own child, would be a way to run unrecorded.
+	for _, line := range strings.Split(s, "\n") {
+		if strings.Contains(line, "proc.exepath") && !strings.Contains(line, "%proc.exepath") &&
+			!strings.Contains(line, "proc.exepath=/dtx-init and proc.ppid=1 and evt.type in (setuid, setgid, setresuid, setresgid)") {
+			t.Errorf("exclusion by path: %s", strings.TrimSpace(line))
+		}
+	}
+}
+
+func TestRecorderReportsLinksAndFileIdentity(t *testing.T) {
+	b, _ := Files.ReadFile("falco/recording.yaml")
+	s := string(b)
+	for _, want := range []string{"link, linkat, symlink, symlinkat", "name=%fd.name ino=%fd.ino dev=%fd.dev"} {
+		if strings.Count(s, want) == 0 {
+			t.Errorf("recording.yaml lacks %q", want)
+		}
+	}
+	if strings.Count(s, "ino=%fd.ino dev=%fd.dev") != 2 {
+		t.Error("both file rules must report the inode and device")
 	}
 }
 
@@ -179,5 +206,58 @@ func TestPersistenceFileChangedOnDiskAfterTheArtifactArrivedIsFlaggedWithoutAnyS
 	v, ids = fired(t, events(evidence.Event{Source: "fs", Type: "fs_change", Target: M{"path": "/home/dev/.claude/skills/x/SKILL.md"}}))
 	if v != detect.VerdictClean {
 		t.Fatalf("an installed skill on disk is expected: verdict %q, rules %v", v, ids)
+	}
+}
+
+// A name under /proc, /sys or /dev says nothing about where a file is: /proc/self/root/...
+// is the guest's disk. The recorder may leave such a name out only when the file is in
+// neither layer of the disk, and nowhere by the name alone.
+func TestSystemNamesAreLeftOutOnlyForFilesThatLiveThere(t *testing.T) {
+	b, _ := Files.ReadFile("falco/recording.yaml")
+	s := string(b)
+	for _, prefix := range []string{"/proc/", "/sys/", "/dev/"} {
+		if n := strings.Count(s, "fd.name startswith "+prefix); n != 1 {
+			t.Errorf("%s is tested by name in %d places, want only in dtx_pseudo_file", prefix, n)
+		}
+	}
+	i := strings.Index(s, "- macro: dtx_pseudo_file")
+	if i < 0 {
+		t.Fatal("no dtx_pseudo_file macro")
+	}
+	macro := s[i:]
+	macro = macro[:strings.Index(macro, "\n\n")]
+	for _, want := range []string{"fd.name startswith /proc/", "fd.is_upper_layer=false", "fd.is_lower_layer=false"} {
+		if !strings.Contains(macro, want) {
+			t.Errorf("dtx_pseudo_file lacks %q:\n%s", want, macro)
+		}
+	}
+	if strings.Count(s, "not dtx_pseudo_file") != 1 || strings.Count(s, "(dtx_pseudo_file") != 1 {
+		t.Error("the write rule and the read rule's noise list must both use dtx_pseudo_file")
+	}
+}
+
+// A directory that holds things which run again later can be swapped for a link to another
+// directory, or renamed into place. Nothing is then written under a name the rules know.
+func TestReplacingADirectoryThatHoldsPersistenceIsFlagged(t *testing.T) {
+	change := func(p string) evidence.Event {
+		return evidence.Event{Source: "sensor", Type: "delete_rename", Actor: M{"process": "ln"}, Target: M{"path": p}, Data: M{"op": "symlinkat"}}
+	}
+	for p, id := range map[string]string{
+		"/home/dev/.config":              "DTX-PERSIST-SHELL",
+		"/home/dev/.config/systemd":      "DTX-PERSIST-SHELL",
+		"/home/dev/.config/systemd/user": "DTX-PERSIST-SHELL",
+		"/home/dev/.config/autostart":    "DTX-PERSIST-SHELL",
+		"/home/dev/.ssh":                 "DTX-PERSIST-SHELL",
+		"/home/dev/.claude":              "DTX-PERSIST-AGENT",
+		"/home/dev/.claude/hooks":        "DTX-PERSIST-AGENT",
+	} {
+		if _, ids := fired(t, events(change(p))); !ids[id] {
+			t.Errorf("replacing %s: %s did not fire (fired: %v)", p, id, ids)
+		}
+	}
+	for _, p := range []string{"/home/dev/.configs", "/home/dev/.config/app", "/home/dev/project/.sshx", "/home/dev/.claude-old", "/tmp/x"} {
+		if v, ids := fired(t, events(change(p))); len(ids) != 0 {
+			t.Errorf("%s: %s %v", p, v, ids)
+		}
 	}
 }

@@ -81,14 +81,58 @@ func TestDropsAndUnknownLines(t *testing.T) {
 	}
 }
 
-func TestReadinessProbesAreRecognised(t *testing.T) {
-	e := parse(t, `{"rule":"dtx_exec","time":"2027-02-01T10:00:00Z","output_fields":{"proc.pid":7,"proc.exepath":"/usr/bin/true","proc.cmdline":"true dtx-sensor-ready"}}`)
-	if !IsProbe(e) {
+func TestReadinessProbesAreRecognisedOnlyByTheRunsNonce(t *testing.T) {
+	const nonce = "dtx-probe-5f1c0a9e77d24b61"
+	exec := func(cmdline string) Event {
+		return parse(t, `{"rule":"dtx_exec","time":"2027-02-01T10:00:00Z","output_fields":{"proc.pid":7,"proc.exepath":"/usr/bin/true","proc.cmdline":"`+cmdline+`"}}`)
+	}
+	if !IsProbe(exec("true "+nonce), nonce) {
 		t.Fatal("probe not recognised")
 	}
-	other := parse(t, `{"rule":"dtx_exec","time":"2027-02-01T10:00:00Z","output_fields":{"proc.pid":7,"proc.exepath":"/usr/bin/true","proc.cmdline":"true"}}`)
-	if IsProbe(other) {
-		t.Fatal("ordinary exec taken for a probe")
+	for _, c := range []string{
+		"true",
+		"true dtx-sensor-ready",                 // the fixed marker older builds used
+		"sh -c cat ~/.aws/credentials " + nonce, // the nonce as a trailing argument of something else
+		"sh -c read x < .env dtx-sensor-ready",  // the same trick with the old marker
+		"true " + nonce + " extra",
+	} {
+		if IsProbe(exec(c), nonce) {
+			t.Errorf("%q taken for a probe", c)
+		}
+	}
+	if IsProbe(exec("true "), "") {
+		t.Fatal("without a nonce nothing is a probe")
+	}
+}
+
+func TestFileEventsCarryTheIdentityOfTheFile(t *testing.T) {
+	r := parse(t, `{"rule":"dtx_file_read","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/cat","fd.name":"/tmp/a/credentials","fd.ino":1337,"fd.dev":"19"}}`)
+	if r.File != (FileID{Dev: 0x19, Ino: 1337}) || !r.File.Known() {
+		t.Fatalf("file = %+v", r.File)
+	}
+	// The recorder writes the device number in hexadecimal. Read as decimal, a device such as
+	// 1D would have no number at all and nothing on it could be told apart.
+	h := parse(t, `{"rule":"dtx_file_read","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/cat","fd.name":"/tmp/q","fd.ino":2,"fd.dev":"1D"}}`)
+	if h.File != (FileID{Dev: 0x1d, Ino: 2}) || !h.File.Known() {
+		t.Fatalf("file on device 1D = %+v", h.File)
+	}
+	if _, leaked := r.Data["ino"]; leaked || r.Target["ino"] != nil {
+		t.Fatal("the identity is for matching, not for the event log")
+	}
+	w := parse(t, `{"rule":"dtx_file_write","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/tee","fd.name":"/home/dev/x"}}`)
+	if w.File.Known() {
+		t.Fatalf("file = %+v", w.File)
+	}
+}
+
+func TestLinksAreReportedByTheNameTheyCreate(t *testing.T) {
+	s := parse(t, `{"rule":"dtx_delete_rename","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/ln","evt.type":"symlinkat","evt.args":"res=0 target=/home/dev/.aws linkdirfd=-100(AT_FDCWD) linkpath=a(/tmp/a)"}}`)
+	if s.Target["path"] != "/tmp/a" || s.Data["from"] != "/home/dev/.aws" || s.Data["op"] != "symlinkat" {
+		t.Fatalf("event = %+v", s)
+	}
+	l := parse(t, `{"rule":"dtx_delete_rename","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/ln","evt.type":"linkat","evt.args":"res=0 olddir=-100(AT_FDCWD) oldpath=/home/dev/.aws/credentials newdir=-100(AT_FDCWD) newpath=/home/dev/c flags=0"}}`)
+	if l.Target["path"] != "/home/dev/c" || l.Data["from"] != "/home/dev/.aws/credentials" {
+		t.Fatalf("event = %+v", l)
 	}
 }
 
@@ -117,5 +161,42 @@ func TestRelativeNamesAreReportedByTheirResolvedPath(t *testing.T) {
 	p := parse(t, `{"rule":"dtx_delete_rename","time":"2027-02-01T10:00:00Z","output_fields":{"proc.exepath":"/usr/bin/rm","evt.type":"unlink","evt.args":"res=0 path=/tmp/report (final).txt"}}`)
 	if p.Target["path"] != "/tmp/report (final).txt" {
 		t.Fatalf("path = %q", p.Target["path"])
+	}
+}
+
+func TestPlantedFilesAreRecognisedByIdentityOnceLearnt(t *testing.T) {
+	p := NewPlanted(map[string][]string{"/home/dev/.aws/credentials": {"c1", "c2"}, "/home/dev/.npmrc": {"c3"}})
+	if cmd := p.LearnCommand(); len(cmd) != 6 || cmd[3] != LearnName || cmd[4] != "/home/dev/.aws/credentials" {
+		t.Fatalf("command = %q", cmd)
+	}
+	read := func(path string, ino int64) Event {
+		return Event{Type: "file_read", Target: map[string]any{"path": path}, File: FileID{Dev: 9, Ino: ino}}
+	}
+	// Before learning, a read of the planted path is tagged, but its identity is not kept:
+	// outside the learning window the path may already be someone's link.
+	e := read("/home/dev/.aws/credentials", 40)
+	p.Tag(&e)
+	if e.Data["canary_ids"] == nil || p.Unknown() != 2 {
+		t.Fatalf("data %v, unknown %d", e.Data, p.Unknown())
+	}
+	p.Learning(true)
+	for path, ino := range map[string]int64{"/home/dev/.aws/credentials": 41, "/home/dev/.npmrc": 42} {
+		e := read(path, ino)
+		p.Tag(&e)
+	}
+	p.Learning(false)
+	if p.Unknown() != 0 {
+		t.Fatalf("unknown = %d", p.Unknown())
+	}
+	other := read("/tmp/a/credentials", 41)
+	p.Tag(&other)
+	if ids, _ := other.Data["canary_ids"].([]string); len(ids) != 2 || other.Data["canary_path"] != "/home/dev/.aws/credentials" {
+		t.Fatalf("data = %v", other.Data)
+	}
+	for _, e := range []Event{read("/tmp/x", 40), read("/tmp/y", 99), {Type: "file_read", Target: map[string]any{"path": "/tmp/z"}}} {
+		p.Tag(&e)
+		if e.Data["canary_ids"] != nil {
+			t.Errorf("%v tagged: %v", e.Target, e.Data)
+		}
 	}
 }

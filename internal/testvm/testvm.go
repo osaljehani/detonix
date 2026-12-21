@@ -14,6 +14,9 @@ package testvm
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +34,7 @@ import (
 	"github.com/osaljehani/detonix/internal/gateway/pcap"
 	"github.com/osaljehani/detonix/internal/guestproto"
 	"github.com/osaljehani/detonix/internal/netd"
+	"github.com/osaljehani/detonix/internal/sensor"
 	"github.com/osaljehani/detonix/rules"
 )
 
@@ -93,9 +97,10 @@ type Sandbox struct {
 	// the reason it failed).
 	Sensor string
 
-	client *netd.Client
-	conn   *guestproto.Conn
-	lines  chan guestproto.Message
+	client         *netd.Client
+	kernel, rootfs string
+	conn           *guestproto.Conn
+	lines          chan guestproto.Message
 
 	mu      sync.Mutex
 	tcp     int
@@ -111,7 +116,7 @@ func New(o Options) (s *Sandbox, err error) {
 	if c == nil {
 		c = &netd.Client{}
 	}
-	s = &Sandbox{Run: evidence.NewRunID(), client: c, lines: make(chan guestproto.Message, 256)}
+	s = &Sandbox{Run: evidence.NewRunID(), client: c, kernel: o.Kernel, rootfs: o.Rootfs, lines: make(chan guestproto.Message, 256)}
 	defer func() {
 		if err != nil {
 			s.Close()
@@ -191,6 +196,12 @@ func New(o Options) (s *Sandbox, err error) {
 	}
 	s.closers = append(s.closers, func() { gc.Close() })
 	s.conn = guestproto.NewConn(gc)
+	// The argument of the guest's readiness probes: random, as in a run.
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return s, err
+	}
+	probe := "dtx-probe-" + hex.EncodeToString(nonce)
 	go func() {
 		for {
 			m, err := s.conn.Recv()
@@ -199,6 +210,9 @@ func New(o Options) (s *Sandbox, err error) {
 				return
 			}
 			if m.Type == guestproto.TypeSensor {
+				if e, ok := sensor.Parse(m.Line); ok && sensor.IsProbe(e, probe) {
+					continue
+				}
 				if o.OnSensor != nil {
 					o.OnSensor(m.Line)
 				}
@@ -221,7 +235,7 @@ func New(o Options) (s *Sandbox, err error) {
 	if hostname == "" {
 		hostname = "probe"
 	}
-	job := &guestproto.Job{RunID: s.Run, Epoch: time.Now().Unix(), Hostname: hostname, CACert: string(caPEM)}
+	job := &guestproto.Job{RunID: s.Run, Epoch: time.Now().Unix(), Hostname: hostname, CACert: string(caPEM), Probe: probe}
 	if o.Recorder {
 		cfg, err := rules.Files.ReadFile("falco/falco.yaml")
 		if err != nil {
@@ -411,6 +425,69 @@ func (s *Sandbox) SendTar(name, dest string, data []byte) error {
 		return fmt.Errorf("the guest could not unpack %s: %s", name, m.Error)
 	}
 	return nil
+}
+
+// Extract stops the guest and reads its disk back through the extractor VM, as a run does at
+// its end: the host tells the extractor its limits and reads a tar that ends with the
+// extractor's summary. fn gets every member but the summary. A stream that ends without a
+// summary is an error. The sandbox has no guest afterwards.
+func (s *Sandbox) Extract(lim evidence.TarLimits, timeout time.Duration, fn func(e evidence.TarEntry, content io.Reader) error) (guestproto.ExtractSummary, error) {
+	var none guestproto.ExtractSummary
+	if s.conn == nil {
+		return none, errors.New("testvm: no guest")
+	}
+	if err := s.conn.Send(guestproto.Message{Type: guestproto.TypeSync}); err != nil {
+		return none, err
+	}
+	if _, err := s.await(guestproto.TypeSynced, 10*time.Second); err != nil {
+		return none, err
+	}
+	_ = s.conn.Send(guestproto.Message{Type: guestproto.TypeShutdown})
+	s.VM.Close()
+	s.conn = nil
+	vm, err := s.client.Launch(s.Run, netd.Spec{Role: netd.RoleExtract, Kernel: s.kernel, Rootfs: s.rootfs,
+		BootArgs: netd.BootArgs(netd.RoleExtract), VCPU: 1, MemMiB: 512, LifetimeSeconds: int(timeout/time.Second) + 30})
+	if err != nil {
+		return none, err
+	}
+	defer vm.Close()
+	go io.Copy(io.Discard, vm.Console)
+	vl, err := net.FileListener(vm.Vsock)
+	if err != nil {
+		return none, err
+	}
+	vl.(*net.UnixListener).SetUnlinkOnClose(false)
+	vl.(*net.UnixListener).SetDeadline(time.Now().Add(timeout))
+	conn, err := vl.Accept()
+	vl.Close()
+	if err != nil {
+		return none, fmt.Errorf("the extractor did not connect: %w", err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(timeout))
+	ask, _ := json.Marshal(guestproto.ExtractLimits{MaxBytes: lim.MaxTotalBytes - 1<<20, MaxEntries: lim.MaxEntries})
+	if _, err := conn.Write(append(ask, '\n')); err != nil {
+		return none, err
+	}
+	var sum *guestproto.ExtractSummary
+	err = evidence.ReadTar(conn, lim, func(e evidence.TarEntry, content io.Reader) error {
+		if e.Name == guestproto.ExtractSummaryName && e.Type == evidence.TypeFile && e.Size <= 4096 {
+			var got guestproto.ExtractSummary
+			if b, err := io.ReadAll(content); err == nil && json.Unmarshal(b, &got) == nil {
+				sum = &got
+				return nil
+			}
+		}
+		sum = nil
+		return fn(e, content)
+	})
+	if err != nil {
+		return none, err
+	}
+	if sum == nil {
+		return none, errors.New("the extractor's stream ended before its summary")
+	}
+	return *sum, nil
 }
 
 // TCPConnections is how many TCP connections reached the sink. Without a gateway only: with

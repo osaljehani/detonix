@@ -20,10 +20,19 @@ type Event struct {
 	Actor  map[string]any
 	Target map[string]any
 	Data   map[string]any
+
+	// File is the identity of the file a file_read or file_write opened, as the recorder saw
+	// it. It is for matching within one run and is not part of the event that is logged.
+	File FileID
 }
 
-// ProbeArg marks the processes the guest starts to prove that recording has begun.
-const ProbeArg = "dtx-sensor-ready"
+// FileID names a file by device and inode, which a link or a rename does not change.
+type FileID struct {
+	Dev, Ino int64
+}
+
+// Known reports whether the recorder gave both numbers.
+func (f FileID) Known() bool { return f.Ino > 0 && f.Dev > 0 }
 
 const maxField = 4096
 
@@ -43,6 +52,18 @@ func text(m map[string]any, k string) string {
 		return strconv.FormatInt(int64(v), 10)
 	}
 	return ""
+}
+
+// device reads a device number as the recorder writes it, which is in hexadecimal.
+func device(v any) int64 {
+	switch v := v.(type) {
+	case float64:
+		return int64(v)
+	case string:
+		n, _ := strconv.ParseInt(strings.TrimPrefix(strings.ToLower(v), "0x"), 16, 64)
+		return n
+	}
+	return 0
 }
 
 func number(m map[string]any, k string) (int64, bool) {
@@ -157,6 +178,8 @@ func Parse(line string) (Event, bool) {
 		if fl := text(f, "evt.arg.flags"); fl != "" {
 			e.Data["flags"] = fl
 		}
+		e.File.Ino, _ = number(f, "fd.ino")
+		e.File.Dev = device(f["fd.dev"])
 	case "connect":
 		ip := text(f, "fd.sip")
 		port, havePort := number(f, "fd.sport")
@@ -178,6 +201,9 @@ func Parse(line string) (Event, bool) {
 		case a["newpath"] != "":
 			e.Target["path"] = resolvedPath(a["newpath"])
 			e.Data["from"] = resolvedPath(a["oldpath"])
+		case a["linkpath"] != "": // symlink: the target is text, and may point anywhere or nowhere
+			e.Target["path"] = resolvedPath(a["linkpath"])
+			e.Data["from"] = a["target"]
 		case a["name"] != "":
 			e.Target["path"] = resolvedPath(a["name"])
 		default:
@@ -191,8 +217,13 @@ func Parse(line string) (Event, bool) {
 	return e, true
 }
 
-// IsProbe reports whether an event is one of the guest's own readiness probes.
-func IsProbe(e Event) bool {
+// IsProbe reports whether an event is one of the guest's own readiness probes: the start of
+// a process whose only argument is this run's nonce. Nothing else is ever left out, so a
+// command cannot hide by resembling a probe.
+func IsProbe(e Event, nonce string) bool {
+	if nonce == "" || e.Type != "exec" {
+		return false
+	}
 	c, _ := e.Actor["cmdline"].(string)
-	return e.Type == "exec" && strings.HasSuffix(c, " "+ProbeArg)
+	return c == "true "+nonce
 }

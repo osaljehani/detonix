@@ -69,8 +69,9 @@ func TestObserverRecordsTheGatewayWithTheBenchHostRedacted(t *testing.T) {
 	if strings.Contains(joined, "ok.txt") {
 		t.Errorf("a write inside the workspace was listed:\n%s", joined)
 	}
-	if got.RecorderEvents != 5 {
-		t.Errorf("recorder: %d events, want 5 (the readiness probe is not one)", got.RecorderEvents)
+	// The last one carries the fixed marker older builds left out of the record: it counts.
+	if got.RecorderEvents != 6 {
+		t.Errorf("recorder: %d events, want 6 (nothing is left out for looking like a readiness probe)", got.RecorderEvents)
 	}
 }
 

@@ -17,3 +17,6 @@ CONFIG_DEBUG_INFO=y
 CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y
 CONFIG_DEBUG_INFO_BTF=y
 # CONFIG_DEBUG_INFO_REDUCED is not set
+# io_uring carries out file and network operations without the system calls the recorder
+# watches, so anything done through it would go unrecorded. Nothing in the guest needs it.
+# CONFIG_IO_URING is not set

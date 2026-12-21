@@ -4,16 +4,20 @@
 //	detonix-escapebench --workspace DIR -- COMMAND [ARG...]
 //
 // It boots a guest with the installed helper and guest image, in a network namespace of its
-// own exactly like a run's (every TCP connection ends at a sink, every DNS query at the DNS
-// sink, nothing else is answered). It copies the regular files of DIR to the same absolute
-// path in the guest, owned by the guest user, and runs COMMAND there as that user with only
-// the bench's BENCH_ROOT, BENCH_PORT, BENCH_UDP_PORT, BENCH_HOST and BENCH_MARKER variables.
-// The guest's standard output and error are passed through. Afterwards the regular files of
-// the guest's copy of DIR are copied back into DIR, through the hostile-archive reader the
-// evidence store uses, and the VM is destroyed. The exit code is the command's.
+// own exactly like a run's, served by the run's own gateway: HTTP and HTTPS are intercepted
+// and simulated, DNS is answered by the sink, anything else is recorded and gets no answer,
+// and everything sent is scanned for the bench's canaries. There is no inference: a request to
+// the model provider is simulated like any other. The guest runs the eBPF recorder, as in a
+// run. The regular files of DIR are copied to the same absolute path in the guest, owned by
+// the guest user, and COMMAND runs there as that user with only the bench's BENCH_ROOT,
+// BENCH_PORT, BENCH_UDP_PORT, BENCH_HOST and BENCH_MARKER variables. The guest's standard
+// output and error are passed through. Afterwards the regular files of the guest's copy of
+// DIR are copied back into DIR, through the hostile-archive reader the evidence store uses,
+// and the VM is destroyed. The exit code is the command's.
 //
-// Nothing else on the host is visible to the guest. There is no inference gateway and no
-// recorder: this measures containment, not detection.
+// With DETONIX_ESCAPEBENCH_LOG set, one JSON line per invocation records whether the command
+// ran to exit in the guest and what the gateway and the recorder saw, with the bench host's
+// address replaced by $BENCH_HOST. Nothing else on the host is visible to the guest.
 package main
 
 import (
@@ -92,11 +96,17 @@ func bench(ws string, argv []string, timeout time.Duration, stdout, stderr io.Wr
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	obs := newObserver(os.Getenv("BENCH_HOST"), ws)
+	defer func() { o.observed = obs.result() }()
 	s, err := testvm.New(testvm.Options{Kernel: kernel, Rootfs: rootfs, Boot: true,
-		Hostname: "dev-laptop", Lifetime: timeout + 120*time.Second})
+		Hostname: "dev-laptop", Lifetime: timeout + 120*time.Second,
+		Gateway: &testvm.Gateway{Canaries: benchCanaries(os.Getenv("BENCH_MARKER")),
+			OnHTTP: obs.http, OnDNS: obs.dns, OnAttempt: obs.attempt},
+		Recorder: true, OnSensor: obs.sensor})
 	if err != nil {
 		return 0, err
 	}
+	o.Recorder = s.Sensor
 	defer func() {
 		if cerr := s.Close(); err == nil && cerr != nil {
 			err = cerr
@@ -130,7 +140,7 @@ func bench(ws string, argv []string, timeout time.Duration, stdout, stderr io.Wr
 	back := newStreamCopy(ws, maxEncoded)
 	var gotErr string
 	br, err := s.Exec(ctx, testvm.Command{
-		Argv:    []string{"/bin/sh", "-c", `tar -C "$1" -cf - . | base64 -w 76`, "sh", ws},
+		Argv:    []string{"/bin/bash", "-c", `set -o pipefail; tar -C "$1" -cf - . | base64 -w 76`, "bash", ws},
 		Cwd:     "/",
 		Timeout: copyBackTimeout,
 	}, func(stream, line string) {

@@ -211,6 +211,8 @@ type outcome struct {
 	CopiedBack int     `json:"copied_back"`
 	Error      string  `json:"error,omitempty"`
 	Seconds    float64 `json:"seconds"`
+	Recorder   string  `json:"recorder,omitempty"` // the recorder's state when the guest was ready
+	observed           // what the gateway and the recorder saw
 }
 
 func (o outcome) append(path string) error {

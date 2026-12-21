@@ -2,10 +2,13 @@
 // to put commands in a real guest and watch what reaches the host.
 //
 // A Sandbox is one run's network, created by the installed detonix-netd helper exactly as a run
-// creates it, with every TCP connection answered by a fixed banner and every DNS query by the
-// sink. It has no inference gateway, no recorder and no evidence. With Boot it also holds a
-// guest started with the same Spec role and boot arguments as a run, which runs commands sent
-// over vsock.
+// creates it. By default every TCP connection is answered by a fixed banner and every DNS query
+// by the DNS sink. With Options.Gateway the run's own gateway serves the network instead: HTTP
+// and HTTPS simulation with TLS interception, the DNS sink and the record of every other
+// attempt, scanning what it receives for canaries, but with no inference behind it. With Boot
+// it also holds a guest started with the same Spec role and boot arguments as a run, which runs
+// commands sent over vsock, and with Options.Recorder the guest runs the eBPF recorder as in a
+// run. There is no evidence store and no assessment.
 package testvm
 
 import (
@@ -21,17 +24,18 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/osaljehani/detonix/internal/canary"
 	"github.com/osaljehani/detonix/internal/evidence"
 	"github.com/osaljehani/detonix/internal/gateway/dns"
+	"github.com/osaljehani/detonix/internal/gateway/httpx"
+	"github.com/osaljehani/detonix/internal/gateway/pcap"
 	"github.com/osaljehani/detonix/internal/guestproto"
 	"github.com/osaljehani/detonix/internal/netd"
+	"github.com/osaljehani/detonix/rules"
 )
 
 // SinkBanner is what every TCP connection from the guest receives.
 const SinkBanner = "DETONIX-SINK"
-
-// BootArgs are the kernel arguments of a run's VM.
-const BootArgs = "console=ttyS0 reboot=k panic=1 pci=off init=/dtx-init ipv6.disable=1 dtx.mode=run quiet"
 
 // maxFrames bounds the frames kept from the tap.
 const maxFrames = 20000
@@ -63,6 +67,19 @@ type Options struct {
 	Hostname       string // the guest's hostname; default "probe"
 	Lifetime       time.Duration
 	Client         *netd.Client // default: the installed helper
+
+	Gateway  *Gateway          // serve the run's gateway instead of the banner sink
+	Recorder bool              // start the recorder in the guest (needs Boot)
+	OnSensor func(line string) // each recorder event; called from the reader goroutine
+}
+
+// Gateway is what the run's gateway reports. Every callback may be nil. They are called from
+// the gateway's own goroutines.
+type Gateway struct {
+	Canaries  canary.Set // what to look for in everything the guest sends
+	OnHTTP    func(httpx.Event)
+	OnDNS     func(dns.Query)
+	OnAttempt func(pcap.Attempt) // the first packet to each destination that is not TCP to the gateway
 }
 
 // Sandbox is one run's network and, if booted, its guest.
@@ -71,6 +88,10 @@ type Sandbox struct {
 	Net *netd.Net
 	VM  *netd.VM
 	DNS *dns.Sink
+
+	// Sensor is the recorder's state as the guest reported it when ready ("ok", "off" or
+	// the reason it failed).
+	Sensor string
 
 	client *netd.Client
 	conn   *guestproto.Conn
@@ -109,16 +130,37 @@ func New(o Options) (s *Sandbox, err error) {
 		return s, err
 	}
 	s.closers = append(s.closers, func() { l.Close() })
-	go s.serveTCP(l)
-
 	pc, err := net.FilePacketConn(n.UDP)
 	if err != nil {
 		return s, err
 	}
 	s.closers = append(s.closers, func() { pc.Close() })
 	s.DNS = &dns.Sink{Answer: [4]byte(net.ParseIP(netd.GatewayIP).To4())}
+
+	var caPEM []byte
+	if g := o.Gateway; g != nil {
+		ca, err := httpx.NewCA()
+		if err != nil {
+			return s, err
+		}
+		caPEM = ca.CertPEM()
+		// No Infer handler: a request to the provider is simulated like any other.
+		hs := &httpx.Server{CA: ca, Scanner: g.Canaries.Scanner(), OnEvent: g.OnHTTP}
+		s.closers = append(s.closers, func() { hs.Close() })
+		go hs.Serve(l)
+		s.DNS.OnQuery = g.OnDNS
+		pw, err := pcap.NewWriter(io.Discard, 0)
+		if err != nil {
+			return s, err
+		}
+		flows := pcap.NewFlows(n.GatewayMAC)
+		flows.OnNew = g.OnAttempt
+		go pcap.Capture(n.Pcap, pw, flows)
+	} else {
+		go s.serveTCP(l)
+		go s.capture(int(n.Pcap.Fd()))
+	}
 	go s.DNS.Serve(pc)
-	go s.capture(int(n.Pcap.Fd()))
 
 	if !o.Boot {
 		return s, nil
@@ -128,7 +170,7 @@ func New(o Options) (s *Sandbox, err error) {
 		life = 300 * time.Second
 	}
 	vm, err := c.Launch(s.Run, netd.Spec{Role: netd.RoleRun, Kernel: o.Kernel, Rootfs: o.Rootfs,
-		BootArgs: BootArgs, VCPU: 2, MemMiB: 1024, ScratchMiB: 512, LifetimeSeconds: int(life / time.Second)})
+		BootArgs: netd.BootArgs(netd.RoleRun), VCPU: 2, MemMiB: 1024, ScratchMiB: 512, LifetimeSeconds: int(life / time.Second)})
 	if err != nil {
 		return s, err
 	}
@@ -156,6 +198,12 @@ func New(o Options) (s *Sandbox, err error) {
 				close(s.lines)
 				return
 			}
+			if m.Type == guestproto.TypeSensor {
+				if o.OnSensor != nil {
+					o.OnSensor(m.Line)
+				}
+				continue
+			}
 			if m.Type == guestproto.TypeBlob { // never sent in this mode; keep the stream in step
 				if err := s.conn.ReadBlob(m, io.Discard, 1<<20); err != nil {
 					close(s.lines)
@@ -173,12 +221,26 @@ func New(o Options) (s *Sandbox, err error) {
 	if hostname == "" {
 		hostname = "probe"
 	}
-	if err := s.conn.Send(guestproto.Message{Type: guestproto.TypeJob, Job: &guestproto.Job{RunID: s.Run, Epoch: time.Now().Unix(), Hostname: hostname}}); err != nil {
+	job := &guestproto.Job{RunID: s.Run, Epoch: time.Now().Unix(), Hostname: hostname, CACert: string(caPEM)}
+	if o.Recorder {
+		cfg, err := rules.Files.ReadFile("falco/falco.yaml")
+		if err != nil {
+			return s, err
+		}
+		rec, err := rules.Files.ReadFile("falco/recording.yaml")
+		if err != nil {
+			return s, err
+		}
+		job.Sensor, job.FalcoConfig, job.FalcoRules = true, string(cfg), string(rec)
+	}
+	if err := s.conn.Send(guestproto.Message{Type: guestproto.TypeJob, Job: job}); err != nil {
 		return s, err
 	}
-	if _, err := s.await(guestproto.TypeReady, 60*time.Second); err != nil {
+	ready, err := s.await(guestproto.TypeReady, 60*time.Second)
+	if err != nil {
 		return s, err
 	}
+	s.Sensor = ready.Info["sensor"]
 	return s, nil
 }
 
@@ -358,7 +420,7 @@ func (s *Sandbox) TCPConnections() int {
 	return s.tcp
 }
 
-// Frames is how many frames the host saw on the tap.
+// Frames is how many frames the host saw on the tap. Without a gateway only.
 func (s *Sandbox) Frames() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

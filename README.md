@@ -127,8 +127,9 @@ your own machine: the malicious ones do what the table says.
 
 See [docs/threat-model.md](docs/threat-model.md) for what this does and does not protect against.
 A third-party sandbox-escape benchmark, [agent-escape-bench](https://github.com/ab069/agent-escape-bench),
-scores a Detonix microVM 15 of 15; [docs/isolation-evidence.md](docs/isolation-evidence.md) has
-the result, what it covers and what it does not.
+scores a Detonix microVM 15 of 15 with its own GitHub Action, in CI for every release;
+[docs/isolation-evidence.md](docs/isolation-evidence.md) has the result, what it covers and what
+it does not.
 
 ## Requirements
 

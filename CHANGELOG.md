@@ -7,13 +7,18 @@ line, the run directory layout or the report.
 
 ## [Unreleased]
 
+## [0.1.3] – 2026-12-29
+
+**To upgrade, rebuild the guest kernel and image and install the root helper again**
+(`images/kernel/build.sh`, `images/build.sh`, `packaging/install-helper.sh`). An older image is
+refused. An older helper still runs, but without its fixes below.
+
 ### Security
 
 A review of what a sample can do *to the observation* (not to the host: nothing here is an
 escape) found ways to act in the guest, without root, and still be reported as
 `No malicious behaviour observed`. All of them are closed, each with a test on a real microVM
-(`test/acceptance/observation`). **The guest image and kernel must be rebuilt**
-(`images/kernel/build.sh`, `images/build.sh`); an older image is refused.
+(`test/acceptance/observation`).
 
 - **The recorder knew itself by the path of its executable.** `/usr/bin/falco` is an ordinary
   program, so anything started from it, for instance with `LD_PRELOAD`, ran unrecorded. The
@@ -44,6 +49,9 @@ escape) found ways to act in the guest, without root, and still be reported as
   reports as dropped.
 - A guest that reported the end of one command more than once could stall the host's reading
   of everything else it sent.
+
+Also fixed:
+
 - Archive members that name the root (`./`) were not counted against the entry limit, so an
   archive made of them kept the reader busy up to no limit but its size.
 - A git server could redirect a fetch from https to http on the same host. Any redirect away
@@ -71,7 +79,8 @@ escape) found ways to act in the guest, without root, and still be reported as
 ### Changed
 
 - The guest protocol version is 2.
-
+- The notices that mark the malicious samples as test fixtures are in `samples/malicious/README.md`
+  instead of the scripts: an agent that read them declined to run the sample.
 - The `escape-bench` workflow no longer runs on a weekly schedule. It still runs on version
   tags, on changes to the code it depends on, and by hand.
 - The README no longer carries an agent-escape-bench badge.
@@ -201,7 +210,8 @@ From the [threat model](docs/threat-model.md#residual-risk):
 - The project has not been reviewed by anyone outside it. For samples known to be live malware, use
   a dedicated machine.
 
-[Unreleased]: https://github.com/osaljehani/detonix/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/osaljehani/detonix/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/osaljehani/detonix/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/osaljehani/detonix/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/osaljehani/detonix/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/osaljehani/detonix/releases/tag/v0.1.0

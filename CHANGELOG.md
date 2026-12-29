@@ -48,6 +48,9 @@ escape) found ways to act in the guest, without root, and still be reported as
   archive made of them kept the reader busy up to no limit but its size.
 - A git server could redirect a fetch from https to http on the same host. Any redirect away
   from https is now refused.
+- The root helper opened a path from its caller before it checked what the path names, and
+  opening some devices has effects of its own. It now takes hold of the path without opening
+  it, and opens it only if it is a regular file of the caller's.
 
 ### Added
 

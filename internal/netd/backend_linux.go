@@ -135,15 +135,14 @@ func (b *Linux) Create(run string, uid uint32) (*Net, error) {
 // following links and checked through the open descriptor, so what is linked or copied is
 // exactly the file that was checked.
 func place(src string, callerUID uint32, dir, name string) error {
-	// The type is checked only after the open, so the open itself must be harmless on whatever
-	// the path names: O_NONBLOCK so that a FIFO does not hold this request for ever, O_NOCTTY
-	// so that a terminal does not become the helper's own.
-	fd, err := unix.Open(src, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+	// Opening some things has an effect of its own: a watchdog device starts counting down, a
+	// FIFO releases whoever waits at its other end. O_PATH only takes hold of what the path
+	// names; it is opened for reading, below, once it is known to be the caller's own file.
+	fd, err := unix.Open(src, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("%s: %w", src, err)
 	}
-	f := os.NewFile(uintptr(fd), src)
-	defer f.Close()
+	defer unix.Close(fd)
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		return err
@@ -160,6 +159,13 @@ func place(src string, callerUID uint32, dir, name string) error {
 			return nil
 		}
 	}
+	// The descriptor's own name in /proc leads to the file that was checked, whatever src
+	// names by now. O_NONBLOCK: a lease the caller holds on the file must not hold the helper.
+	f, err := os.OpenFile("/proc/self/fd/"+strconv.Itoa(fd), unix.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("%s: %w", src, err)
+	}
+	defer f.Close()
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o444)
 	if err != nil {
 		return err

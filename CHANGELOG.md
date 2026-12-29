@@ -44,6 +44,8 @@ escape) found ways to act in the guest, without root, and still be reported as
   reports as dropped.
 - A guest that reported the end of one command more than once could stall the host's reading
   of everything else it sent.
+- Archive members that name the root (`./`) were not counted against the entry limit, so an
+  archive made of them kept the reader busy up to no limit but its size.
 
 ### Added
 

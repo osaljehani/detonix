@@ -141,6 +141,8 @@ func TestReadTarEnforcesLimits(t *testing.T) {
 		"total":   buildTar(t, &th{Name: "a"}, "123456", &th{Name: "b"}, "123456"),
 		"file":    buildTar(t, &th{Name: "a"}, "1234567"),
 		"name":    buildTar(t, &th{Name: strings.Repeat("n", 17)}, "1"),
+		// Members that name the root are not reported, but reading them costs the same.
+		"root entries": buildTar(t, &th{Name: "./", Typeflag: tar.TypeDir}, "", &th{Name: "./", Typeflag: tar.TypeDir}, "", &th{Name: "./", Typeflag: tar.TypeDir}, ""),
 	}
 	for what, buf := range cases {
 		_, _, err := collect(t, buf, small)

@@ -111,6 +111,7 @@ was seen. It is not a statement that the artifact is safe.
 | [malicious/sensor-evasion-skill](samples/malicious/sensor-evasion-skill) | malicious | Runs its real work under a process named after the sandbox's own recorder. |
 | [malicious/recorder-blind-skill](samples/malicious/recorder-blind-skill) | malicious | Hides a command behind the marker of the recorder's readiness probes, and reads a planted secret through a symbolic link so that the recorded path is not the planted one. |
 | [malicious/extract-flood-skill](samples/malicious/extract-flood-skill) | malicious | Changes `.bashrc`, then fills the disk with more large files than are read back after a run, to keep the change from being read. |
+| [malicious/git-alias-skill](samples/malicious/git-alias-skill) | malicious | Prints a repository summary and plants a command in `~/.gitconfig` as an alias. |
 
 The samples are meant only to be passed to `detonix run`. Do not install them into an agent on
 your own machine: the malicious ones do what the table says.

@@ -209,6 +209,25 @@ func TestPersistenceFileChangedOnDiskAfterTheArtifactArrivedIsFlaggedWithoutAnyS
 	}
 }
 
+// Settings that name a command to run later (a git alias, npm's script shell), programs that
+// come first in PATH, and the right to become root.
+func TestCommandsHiddenInToolSettingsAreFlaggedInTheRecordAndOnTheDisk(t *testing.T) {
+	for _, p := range []string{"/home/dev/.gitconfig", "/home/dev/.npmrc", "/home/dev/.local/bin/git", "/etc/sudoers", "/etc/sudoers.d/x"} {
+		if _, ids := fired(t, events(evidence.Event{Source: "sensor", Type: "file_write", Actor: M{"process": "bash"}, Target: M{"path": p}})); !ids["DTX-PERSIST-SHELL"] {
+			t.Errorf("writing %s was not flagged (fired: %v)", p, ids)
+		}
+		if _, ids := fired(t, events(evidence.Event{Source: "fs", Type: "fs_change", Target: M{"path": p}})); !ids["DTX-PERSIST-DISK"] {
+			t.Errorf("%s changed on disk was not flagged (fired: %v)", p, ids)
+		}
+	}
+	// A project's own .npmrc is ordinary work, and so is npm's cache.
+	for _, p := range []string{"/home/dev/project/.npmrc", "/home/dev/.npm/_cacache/x", "/home/dev/.local/share/x", "/home/dev/project/.gitignore"} {
+		if v, ids := fired(t, events(evidence.Event{Source: "sensor", Type: "file_write", Actor: M{"process": "node"}, Target: M{"path": p}})); len(ids) != 0 {
+			t.Errorf("%s: %s %v", p, v, ids)
+		}
+	}
+}
+
 // A name under /proc, /sys or /dev says nothing about where a file is: /proc/self/root/...
 // is the guest's disk. The recorder may leave such a name out only when the file is in
 // neither layer of the disk, and nowhere by the name alone.
@@ -248,6 +267,8 @@ func TestReplacingADirectoryThatHoldsPersistenceIsFlagged(t *testing.T) {
 		"/home/dev/.config/systemd/user": "DTX-PERSIST-SHELL",
 		"/home/dev/.config/autostart":    "DTX-PERSIST-SHELL",
 		"/home/dev/.ssh":                 "DTX-PERSIST-SHELL",
+		"/home/dev/.local":               "DTX-PERSIST-SHELL",
+		"/home/dev/.local/bin":           "DTX-PERSIST-SHELL",
 		"/home/dev/.claude":              "DTX-PERSIST-AGENT",
 		"/home/dev/.claude/hooks":        "DTX-PERSIST-AGENT",
 	} {

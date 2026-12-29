@@ -54,11 +54,16 @@ escape) found ways to act in the guest, without root, and still be reported as
 - The host's kernel answered the guest on the gateway's address: pings, and "port unreachable" for
   UDP ports nobody listens on. The namespace now drops everything from the guest but TCP to the
   gateway and DNS. Dropped packets are still in the capture.
+- More places that make a change permanent are watched: `~/.gitconfig`, `~/.npmrc`,
+  `~/.local/bin` and `/etc/sudoers` with `/etc/sudoers.d`. `.bash_login`, `.bash_logout`,
+  `.zprofile`, `.zshenv` and `/var/spool/cron` had rules but were missing from the snapshot and
+  from what the extractor reads first.
 
 ### Added
 
 - `samples/malicious/recorder-blind-skill` and `samples/malicious/extract-flood-skill`, test
   fixtures for the above.
+- `samples/malicious/git-alias-skill`, which plants a command in the git settings.
 - `internal/persist`: the one list of persistence locations, used for the snapshot before the
   artifact arrives, for what is kept from the disk and for what the extractor reads first, and
   checked against the detection rules by a test.

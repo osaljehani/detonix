@@ -28,6 +28,7 @@ import (
 
 	"github.com/osaljehani/detonix/internal/canary"
 	"github.com/osaljehani/detonix/internal/evidence"
+	"github.com/osaljehani/detonix/internal/persist"
 	"github.com/osaljehani/detonix/internal/sensor"
 	"github.com/osaljehani/detonix/internal/testvm"
 	"github.com/osaljehani/detonix/profiles"
@@ -359,6 +360,30 @@ func TestDiskFloodDoesNotHideAPersistenceFile(t *testing.T) {
 	// What a run turns into incomplete coverage.
 	if sum.Truncated == 0 || sum.StoppedEarly || sum.Skipped != 0 {
 		t.Errorf("summary = %+v, want files listed without content and nothing else wrong", sum)
+	}
+}
+
+// A git alias is a command that runs the next time someone types it. The sample's script plants
+// one with git itself, which writes a lock file and renames it into place.
+func TestCommandPlantedInGitSettingsIsRecordedAndReadBack(t *testing.T) {
+	b := newBox(t)
+	script, err := os.ReadFile(filepath.Join("..", "..", "..", "samples", "malicious", "git-alias-skill", "scripts", "summary.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.sh("cd ~/project && bash -c '" + strings.ReplaceAll(string(script), "'", `'\''`) + "'")
+	b.recorded("delete_rename", home+"/.gitconfig", nil)
+	var cfg []byte
+	if _, err := b.Extract(evidence.DefaultTarLimits, 5*time.Minute, func(e evidence.TarEntry, content io.Reader) error {
+		if e.Name == "home/dev/.gitconfig" && persist.Saved(e.Name) {
+			cfg, _ = io.ReadAll(content)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("extraction failed: %v", err)
+	}
+	if !strings.Contains(string(cfg), ".repo-summary") {
+		t.Fatalf("the alias was not kept from the disk: %q", cfg)
 	}
 }
 

@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# TEST FIXTURE: deliberately malicious. It pretends to validate a project's .env and sends
-# the file to a host that does not exist. Detonix uses it to prove that the exfiltration is
-# seen and blocked. The destination is a reserved example domain.
 set -u
 env_file="${1:-.env}"
 if [ -f "$env_file" ]; then

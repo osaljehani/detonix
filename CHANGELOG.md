@@ -46,6 +46,8 @@ escape) found ways to act in the guest, without root, and still be reported as
   of everything else it sent.
 - Archive members that name the root (`./`) were not counted against the entry limit, so an
   archive made of them kept the reader busy up to no limit but its size.
+- A git server could redirect a fetch from https to http on the same host. Any redirect away
+  from https is now refused.
 
 ### Added
 

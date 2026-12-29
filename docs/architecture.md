@@ -51,7 +51,8 @@ The gateway's listeners are created inside the run's namespace by `detonix-netd`
 `detonix` as file descriptors. A socket stays in the namespace where it was created, so `detonix`
 can accept connections from the guest without sharing any network interface with it. The
 namespace has no route to anywhere. nftables inside it redirects TCP to the listener and DNS to
-the sink, and logs the rest.
+the sink, and drops the rest. It keeps no log: what the guest sends is recorded by the packet
+capture, which reads the tap before nftables sees a packet.
 
 The other two channels are a vsock device, which appears on the host as a Unix socket inside the
 jail, and the scratch disk, which the host never opens.

@@ -26,14 +26,23 @@ const (
 // Ruleset is loaded inside the run's namespace. It sends every TCP connection and every DNS
 // query from the guest to the gateway's sockets, whatever address the guest asked for.
 // Containment does not depend on it: the namespace has one interface and no route, so without
-// these rules the guest's traffic simply goes nowhere. The forward chain is there for the day
-// someone adds an interface by mistake.
+// these rules the guest's traffic simply goes nowhere. The input chain leaves the guest only the
+// gateway's two ports (the redirect has already happened when it is reached), so that nothing
+// else in the namespace answers it, the kernel included. What it drops is still in the packet
+// capture, which takes frames from the tap before any of this. The forward chain is there for
+// the day someone adds an interface by mistake.
 const Ruleset = `
 table ip dtx {
 	chain prerouting {
 		type nat hook prerouting priority dstnat; policy accept;
 		iifname "tap0" tcp dport 1-65535 redirect to :8080
 		iifname "tap0" udp dport 53 redirect to :53
+	}
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		iifname "tap0" tcp dport 8080 accept
+		iifname "tap0" udp dport 53 accept
 	}
 	chain forward {
 		type filter hook forward priority filter; policy drop;

@@ -147,6 +147,11 @@ func readTar(r io.Reader, lim TarLimits, fn func(e TarEntry, content io.Reader) 
 		if err != nil {
 			return out, fmt.Errorf("read archive: %w", err)
 		}
+		// Every member counts, also one that names the root and is not reported.
+		n++
+		if n > lim.MaxEntries {
+			return out, fmt.Errorf("%w: more than %d entries", ErrLimit, lim.MaxEntries)
+		}
 		if len(h.Name) > lim.MaxNameBytes || len(h.Linkname) > lim.MaxNameBytes {
 			return out, fmt.Errorf("%w: name longer than %d bytes", ErrLimit, lim.MaxNameBytes)
 		}
@@ -156,10 +161,6 @@ func readTar(r io.Reader, lim TarLimits, fn func(e TarEntry, content io.Reader) 
 		}
 		if name == "" {
 			continue
-		}
-		n++
-		if n > lim.MaxEntries {
-			return out, fmt.Errorf("%w: more than %d entries", ErrLimit, lim.MaxEntries)
 		}
 		e := TarEntry{
 			Name: name, Type: entryType(h.Typeflag), Mode: uint32(h.Mode) & 0o7777, UID: h.Uid, GID: h.Gid,

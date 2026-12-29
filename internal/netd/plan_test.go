@@ -46,6 +46,31 @@ func TestRulesetRedirectsEverythingToTheGatewayAndForwardsNothing(t *testing.T) 
 	}
 }
 
+func TestRulesetLetsTheGuestReachOnlyTheGatewaysTwoPorts(t *testing.T) {
+	ip4, _, ok := strings.Cut(Ruleset, "table ip6 dtx")
+	if !ok {
+		t.Fatal("no ip6 table")
+	}
+	_, input, ok := strings.Cut(ip4, "chain input {")
+	if !ok {
+		t.Fatal("the IPv4 table has no input chain")
+	}
+	input, _, _ = strings.Cut(input, "}")
+	if !strings.Contains(input, "hook input priority filter; policy drop;") {
+		t.Errorf("the input chain does not drop by default: %s", input)
+	}
+	var accepts []string
+	for _, l := range strings.Split(input, "\n") {
+		if l = strings.TrimSpace(l); strings.HasSuffix(l, "accept") {
+			accepts = append(accepts, l)
+		}
+	}
+	want := []string{`iifname "lo" accept`, `iifname "tap0" tcp dport 8080 accept`, `iifname "tap0" udp dport 53 accept`}
+	if !slices.Equal(accepts, want) {
+		t.Errorf("accepts %q, want %q", accepts, want)
+	}
+}
+
 func TestVMConfigForARun(t *testing.T) {
 	var c map[string]any
 	if err := json.Unmarshal(VMConfig(goodSpec()), &c); err != nil {

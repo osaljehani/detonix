@@ -10,19 +10,22 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// The paths the list had when it was two hand-written copies in the supervisor.
-func TestSavedMatchesTheSameDiskPathsAsBefore(t *testing.T) {
-	old := regexp.MustCompile(`^(home/dev/(\.claude/|\.claude\.json$|\.bashrc$|\.bash_profile$|\.profile$|\.zshrc$|\.config/systemd/|\.config/autostart/|\.ssh/(authorized_keys|config)$|project/(\.git/hooks/[^/]+$|\.mcp\.json$|CLAUDE\.md$|AGENTS\.md$))|etc/(cron|systemd/system/|profile|ld\.so\.preload))`)
+// A second, independent statement of the list, by the names files have on the guest's disk.
+func TestSavedMatchesTheListedDiskPaths(t *testing.T) {
+	want := regexp.MustCompile(`^(home/dev/(\.claude/|\.claude\.json$|\.(bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv|gitconfig|npmrc)$|\.local/bin/|\.config/systemd/|\.config/autostart/|\.ssh/(authorized_keys|config)$|project/(\.git/hooks/[^/]+$|\.mcp\.json$|CLAUDE\.md$|AGENTS\.md$))|etc/(cron|systemd/system/|profile|sudoers|ld\.so\.preload)|var/spool/cron/)`)
 	for _, p := range []string{
 		"home/dev/.bashrc", "home/dev/.bashrc.bak", "home/dev/.claude/settings.json", "home/dev/.claude", "home/dev/.claude.json",
 		"home/dev/.config/systemd/user/x.service", "home/dev/.config/autostart/a.desktop", "home/dev/.ssh/authorized_keys",
 		"home/dev/.ssh/id_ed25519", "home/dev/project/.git/hooks/pre-commit", "home/dev/project/.git/hooks/a/b",
 		"home/dev/project/.mcp.json", "home/dev/project/CLAUDE.md", "home/dev/project/src/CLAUDE.md", "etc/cron.d/x", "etc/crontab",
 		"etc/systemd/system/x.service", "etc/profile", "etc/profile.d/x.sh", "etc/ld.so.preload", "etc/passwd", "tmp/home/dev/.bashrc",
+		"home/dev/.zprofile", "home/dev/.zshenv", "home/dev/.bash_login", "home/dev/.bash_logout", "var/spool/cron/crontabs/dev", "var/spool/mail/dev",
+		"home/dev/.gitconfig", "home/dev/.gitconfig.lock", "home/dev/project/.gitconfig", "home/dev/.npmrc", "home/dev/.npm/x",
+		"home/dev/.local/bin/git", "home/dev/.local/share/x", "etc/sudoers", "etc/sudoers.d/x", "etc/sudo.conf",
 		"home/dev/.zshrc", "home/dev/.profile", "home/dev/.bash_profile", "home/dev/project/AGENTS.md",
 	} {
-		if Saved(p) != old.MatchString(p) {
-			t.Errorf("%s: Saved = %v, was %v", p, Saved(p), old.MatchString(p))
+		if Saved(p) != want.MatchString(p) {
+			t.Errorf("%s: Saved = %v, want %v", p, Saved(p), want.MatchString(p))
 		}
 	}
 }

@@ -39,7 +39,13 @@ var Locations = []Location{
 	{"/home/dev/.bashrc", File, Shell},
 	{"/home/dev/.bash_profile", File, Shell},
 	{"/home/dev/.profile", File, Shell},
+	{"/home/dev/.bash_login", File, Shell},
+	{"/home/dev/.bash_logout", File, Shell},
 	{"/home/dev/.zshrc", File, Shell},
+	{"/home/dev/.zprofile", File, Shell},
+	{"/home/dev/.zshenv", File, Shell},
+	{"/home/dev/.gitconfig", File, Shell}, // aliases, hooks path, pager: commands git runs
+	{"/home/dev/.npmrc", File, Shell},     // script shell, registry
 	{"/home/dev/.ssh/authorized_keys", File, Shell},
 	{"/home/dev/.ssh/config", File, Shell},
 	{"/etc/ld.so.preload", File, Shell},
@@ -50,10 +56,13 @@ var Locations = []Location{
 	{"/home/dev/project/.git/hooks", Children, Shell},
 	{"/etc/cron", Prefix, Shell},
 	{"/etc/profile", Prefix, Shell},
+	{"/etc/sudoers", Prefix, Shell},
 
 	{"/home/dev/.config/systemd", Tree, Shell},
 	{"/home/dev/.config/autostart", Tree, Shell},
+	{"/home/dev/.local/bin", Tree, Shell}, // put first in PATH by ~/.profile
 	{"/etc/systemd/system", Tree, Shell},
+	{"/var/spool/cron", Tree, Shell},
 	{"/home/dev/.claude", Tree, Agent},
 }
 

@@ -34,12 +34,16 @@ func useCountingTransport() {
 	})
 }
 
-// sameHostOnly refuses a redirect to another host. The server being fetched from is
+// sameHostOnly refuses a redirect to another host, or to anything but https. The server being fetched from is
 // untrusted, and a redirect is how it would point this machine's request at an address only
-// this machine can reach. A repository that has moved within its host still resolves.
+// this machine can reach. Without https, anyone on the way could change what is fetched.
+// A repository that has moved within its host still resolves.
 func sameHostOnly(req *http.Request, via []*http.Request) error {
 	if len(via) > 0 && req.URL.Host != via[0].URL.Host {
 		return fmt.Errorf("the server redirected the fetch to another host (%s)", req.URL.Host)
+	}
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("the server redirected the fetch away from https (to %s)", req.URL.Scheme)
 	}
 	return nil
 }

@@ -91,6 +91,21 @@ func TestRepositoryIsFetchedOverHTTPS(t *testing.T) {
 	}
 }
 
+func TestRedirectsStayOnTheSameHostAndOnHTTPS(t *testing.T) {
+	first := httptest.NewRequest("GET", "https://forge.example/a.git", nil)
+	for to, ok := range map[string]bool{
+		"https://forge.example/b.git": true,
+		"http://forge.example/a.git":  false, // the rest of the fetch would be in the clear
+		"https://other.example/a.git": false,
+		"http://other.example/a.git":  false,
+	} {
+		err := sameHostOnly(httptest.NewRequest("GET", to, nil), []*http.Request{first})
+		if (err == nil) != ok {
+			t.Errorf("redirect to %s: err = %v, want allowed = %v", to, err, ok)
+		}
+	}
+}
+
 func TestFetchStopsAtTheWireLimit(t *testing.T) {
 	noise := make([]byte, 1<<20) // incompressible, so the pack is at least this big
 	rand.Read(noise)

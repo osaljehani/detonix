@@ -51,6 +51,9 @@ escape) found ways to act in the guest, without root, and still be reported as
 - The root helper opened a path from its caller before it checked what the path names, and
   opening some devices has effects of its own. It now takes hold of the path without opening
   it, and opens it only if it is a regular file of the caller's.
+- The host's kernel answered the guest on the gateway's address: pings, and "port unreachable" for
+  UDP ports nobody listens on. The namespace now drops everything from the guest but TCP to the
+  gateway and DNS. Dropped packets are still in the capture.
 
 ### Added
 

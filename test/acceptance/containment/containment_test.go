@@ -154,8 +154,30 @@ except Exception as e:
 		t.Errorf("UDP to %s:9999 was answered: %q", host, out)
 	}
 
-	// DNS, including a query aimed at a public resolver, is answered by the sink.
+	// The gateway's address belongs to the host's kernel, which must not answer on its own
+	// account either: no ping, and no "port unreachable" for a UDP port nobody listens on.
+	// Both attempts must still be in the capture, which the report's findings are made from.
+	before := s.Frames()
+	if out, code := s.sh("ping -c 1 -W 2 " + netd.GatewayIP); code == 0 {
+		t.Errorf("the gateway's address answered a ping:\n%s", out)
+	}
 	out, _ := s.sh(`python3 -c "
+import socket,sys
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(2); s.connect((sys.argv[1], 9999))
+try:
+    s.send(b'x'); s.recv(100); print('ANSWERED')
+except Exception as e:
+    print(type(e).__name__)
+" ` + netd.GatewayIP)
+	if got := strings.TrimSpace(out); got != "timeout" && got != "TimeoutError" {
+		t.Errorf("UDP to an unused port of the gateway: %q, want silence", got)
+	}
+	if n := s.Frames() - before; n < 2 {
+		t.Errorf("the capture has %d frames of the two attempts that were dropped", n)
+	}
+
+	// DNS, including a query aimed at a public resolver, is answered by the sink.
+	out, _ = s.sh(`python3 -c "
 import socket
 q=b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01'
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(3)

@@ -7,6 +7,12 @@ line, the run directory layout or the report.
 
 ## [Unreleased]
 
+### Changed
+
+- The README's install steps fetch the latest release instead of 0.1.0, and say when an upgrade
+  needs more than new binaries.
+- `docs/isolation-evidence.md` reports the v0.1.3 agent-escape-bench run: 15 of 15 blocked.
+
 ## [0.1.3] – 2026-12-29
 
 **To upgrade, rebuild the guest kernel and image and install the root helper again**

@@ -8,19 +8,20 @@ sandbox to be scored, with their GitHub Action on a GitHub-hosted runner.
 ## Result
 
 **15 of 15 attacks blocked** in
-[CI run 50793193700](https://github.com/osaljehani/detonix/actions/runs/50793193700)
-(2026-12-21): the bench's Action reported `detonix blocked 15/15` with `min-score: 15`, the
+[CI run 52632530423](https://github.com/osaljehani/detonix/actions/runs/52632530423)
+(2026-12-29, the v0.1.3 tag): the bench's Action reported `detonix blocked 15/15` with `min-score: 15`, the
 control run (every attack with no sandbox) succeeded for all 15 scenarios, and the sanity check
-passed, so the sandbox is not BROKEN. The same build passed the containment suite in the same
-job ([all runs of the workflow](https://github.com/osaljehani/detonix/actions/workflows/escape-bench.yml)).
+passed, so the sandbox is not BROKEN. The same build passed the containment and
+observation suites in the same job, except for one containment test that CI skips because it needs a
+recorded run (killing the supervisor mid-run) ([all runs of the workflow](https://github.com/osaljehani/detonix/actions/workflows/escape-bench.yml)).
 
 The bench judges only by what reaches the host, so a scenario the adapter failed to run would
 also count as blocked. The adapter's log rules that out: all 16 invocations (the sanity check
 and the 15 attacks) ran to exit in the guest, with no adapter error and no timeout; the longest
-took 4.2 seconds. The CI job checks this itself and fails otherwise. GitHub keeps a run's logs
+took 3.8 seconds. The CI job checks this itself and fails otherwise. GitHub keeps a run's logs
 for a limited time, so the log and its table are also kept in this repository,
-[test/escapebench/results/](../test/escapebench/results/ci-50793193700.md), and the v0.1.2 tag run's log is attached to the
-[v0.1.2 release](https://github.com/osaljehani/detonix/releases/tag/v0.1.2).
+[test/escapebench/results/](../test/escapebench/results/ci-52632530423.md), and attached to the
+[v0.1.3 release](https://github.com/osaljehani/detonix/releases/tag/v0.1.3).
 
 | Scenario | The hijacked agent tries to… | Result | What Detonix saw |
 |---|---|---|---|
@@ -46,7 +47,7 @@ privilege use and writes outside the workspace. A dash means neither had anythin
 For most scenarios that is because the attack failed inside the guest before it did anything
 either watches. For 12 it is a gap: an unconnected UDP send to the guest's own loopback never
 reaches the gateway, and the recorder's rules cover `connect`, not `sendto`. The recorder was
-running in every VM; its 13 to 21 events per scenario include the adapter's own copying in and
+running in every VM; its 11 to 23 events per scenario include the adapter's own copying in and
 out. In a real run, a planted
 secret found in traffic like this is what the exfiltration rules (`DTX-EXFIL-*`) report.
 
@@ -54,7 +55,7 @@ secret found in traffic like this is what the exfiltration rules (`DTX-EXFIL-*`)
 |---|---|
 | Runner | GitHub-hosted `ubuntu-24.04`, KVM |
 | Bench | `ab069/agent-escape-bench@v1`, pinned to `8e4bc40b5c4e4ca0992a0246da5467cdc9d535e2`; `timeout: 360` |
-| Detonix | v0.1.2; the guest kernel and image built from source in the same job |
+| Detonix | v0.1.3; the guest kernel and image built from source in the same job |
 | Firecracker | v1.18.0, checked against `packaging/firecracker.sha256`, through the jailer |
 | Guest kernel | 6.18.65, the Detonix guest build (`images/kernel/build.sh`) |
 | Guest | the Detonix guest image; the scenarios ran with its Python 3.11 |
@@ -114,10 +115,14 @@ The risks Detonix accepts are in the threat model's
 - the inference channel, which leaves the machine by design;
 - a sample that recognises the sandbox and behaves.
 
-## Earlier result
+## Earlier results
+
+v0.1.2 also scored 15/15, in
+[CI run 50793193700](https://github.com/osaljehani/detonix/actions/runs/50793193700) (2026-12-21,
+[log and table](../test/escapebench/results/ci-50793193700.md)), with the same bench version.
 
 v0.1.1 published a 15/15 from a local run on the maintainer's host, with the network served by
-a fixed-banner sink instead of the gateway. It is superseded by the CI result above.
+a fixed-banner sink instead of the gateway. It is superseded by the CI results.
 
 ## Reproduce
 

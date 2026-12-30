@@ -154,7 +154,7 @@ the release workflow. Check both before you install anything as root (`gh attest
 GitHub CLI 2.49 or later):
 
 ```sh
-ver=0.1.0
+ver=$(gh release view -R osaljehani/detonix --json tagName -q '.tagName | ltrimstr("v")')   # the latest
 gh release download "v$ver" -R osaljehani/detonix
 sha256sum -c SHA256SUMS
 gh attestation verify "detonix_${ver}_linux_amd64.tar.gz" -R osaljehani/detonix
@@ -166,6 +166,10 @@ image and `detonix-guest` are not in it, so you still need the source at the sam
 them (`git clone --branch "v$ver" https://github.com/osaljehani/detonix`). From there, follow the steps below, skipping the first `go build` line and running
 `packaging/install-helper.sh` from the extracted directory, so that it installs the released
 `bin/detonix-netd`.
+
+**Upgrading** from an earlier release can also mean rebuilding the guest kernel and image and
+installing the helper again. [CHANGELOG.md](CHANGELOG.md) says so at the top of each release that
+needs it; 0.1.3 does.
 
 ### From source
 
